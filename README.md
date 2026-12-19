@@ -11,3 +11,5 @@ Statische Website, gehostet mit GitHub Pages unter https://arianelen.art.
 Wer was sehen darf, regelt die Datenbank (Row Level Security). Nur Konten, die in `private.dashboard_users` eingetragen sind, können die Tabelle `posts` lesen. Die Tabellen `todos` und `events` sieht jede Person nur mit den eigenen Zeilen, ebenfalls nur mit Freischaltung. Die Tabellen `settings` und `google_accounts` sind für Browser gar nicht erreichbar.
 
 Kein Build-Schritt: Änderungen an den Dateien sind nach dem Push auf `main` nach ca. 1 Minute online.
+
+**Nach Änderungen an CSS/JS** die Versionsnummer `?v=…` in den HTML-Dateien und in den `import`-Zeilen von `assets/dashboard.js` und `assets/planner.js` erhöhen. Sonst zeigen Browser noch die alten Dateien aus dem Zwischenspeicher.
