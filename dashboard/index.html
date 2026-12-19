@@ -29,36 +29,16 @@
 
   <div class="wrap" id="dash-view" hidden>
     <header class="topbar">
-      <nav class="tabs" aria-label="Bereiche">
-        <button class="tab" type="button" data-tab="insta" aria-selected="true">Instagram</button>
-        <button class="tab" type="button" data-tab="love42" aria-selected="false">Love42</button>
-      </nav>
-      <button class="btn ghost" id="logout" type="button">Abmelden</button>
-    </header>
-
-    <section id="tab-insta">
-      <div class="section-head">
+      <div>
         <h1>Instagram-Posts</h1>
         <small>@die.debuggerin</small>
       </div>
-      <section class="stats" id="stats"></section>
-      <nav class="filters" id="filters" aria-label="Filter"></nav>
-      <section class="grid" id="posts"></section>
-      <p class="empty" id="empty" hidden></p>
-    </section>
-
-    <section id="tab-love42" hidden>
-      <div class="section-head">
-        <h1>Love42</h1>
-        <small>Weg in den Google Play Store · <a href="https://claude.ai/artifact/VZXorGPLfbvZKiqQ19h9LA" target="_blank" rel="noopener">Plan öffnen</a></small>
-      </div>
-      <div class="progress-card">
-        <div class="progress-label"><b id="l42-percent">0 %</b><span id="l42-count"></span></div>
-        <div class="progress" role="progressbar" aria-label="Pflichtschritte erledigt" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" id="l42-bar"></div></div>
-      </div>
-      <div id="l42-phases"></div>
-      <p class="empty" id="l42-empty" hidden></p>
-    </section>
+      <button class="btn ghost" id="logout" type="button">Abmelden</button>
+    </header>
+    <section class="stats" id="stats"></section>
+    <nav class="filters" id="filters" aria-label="Filter"></nav>
+    <section class="grid" id="posts"></section>
+    <p class="empty" id="empty" hidden></p>
   </div>
 </body>
 </html>

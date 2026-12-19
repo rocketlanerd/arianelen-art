@@ -138,28 +138,3 @@ details summary { cursor: pointer; color: var(--muted); }
 details p { white-space: pre-wrap; margin: 0.5rem 0 0; }
 .empty { color: var(--muted); text-align: center; padding: 3rem 0; }
 [hidden] { display: none !important; }
-
-/* Reiter */
-.tabs { display: flex; gap: 0.25rem; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 0.25rem; }
-.tab { appearance: none; border: 0; background: transparent; color: var(--muted); border-radius: 999px; padding: 0.4rem 1rem; cursor: pointer; }
-.tab[aria-selected="true"] { background: var(--fg); color: var(--bg); }
-.section-head { margin-bottom: 1.25rem; }
-.section-head h1 { font-size: 1.25rem; font-weight: 500; margin: 0; }
-.section-head small { color: var(--muted); font-size: 0.85rem; }
-
-/* Love42 */
-.progress-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin-bottom: 1.25rem; }
-.progress-label { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.6rem; }
-.progress-label b { font-size: 1.6rem; font-weight: 500; font-variant-numeric: tabular-nums; }
-.progress-label span { color: var(--muted); font-size: 0.85rem; }
-.progress { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; }
-.progress-bar { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.3s; }
-.phase { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin-bottom: 1rem; }
-.phase h2 { font-size: 1rem; font-weight: 500; margin: 0 0 0.6rem; display: flex; justify-content: space-between; gap: 1rem; }
-.phase h2 span { color: var(--muted); font-weight: 400; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
-.task { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.45rem 0; border-top: 1px solid var(--line); cursor: pointer; }
-.task:first-of-type { border-top: 0; }
-.task input { margin-top: 0.25rem; width: 1.05rem; height: 1.05rem; accent-color: var(--accent); flex: none; }
-.task .t { flex: 1; }
-.task.done .t { color: var(--muted); text-decoration: line-through; }
-.kind { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.5rem; white-space: nowrap; }
