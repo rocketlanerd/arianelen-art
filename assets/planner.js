@@ -1,4 +1,4 @@
-// Persönliche Übersicht: Mails (Gmail), Termine (Google Kalender + eigene) und Todos.
+// Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
 import { $, el, isoDay } from './util.js';
 
 let sb = null;
@@ -6,28 +6,36 @@ let todos = [];
 let events = [];
 let gEvents = [];
 let mails = [];
-let google = { accounts: [], configured: true, error: null };
-const connected = () => google.accounts.length > 0;
+let google = { accounts: [], configured: true, error: null, loading: false };
 let todoList = 'Alle';
+let refreshTimer = null;
 
+const connected = () => google.accounts.length > 0;
 const DAY_MS = 86400000;
+const RANGE_DAYS = 30;
+const REFRESH_MS = 5 * 60_000;
+const ACCOUNT_COLORS = 6; // acc-0 … acc-5 in style.css
+
 // replaceChildren würde null als Text "null" einfügen
 const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
-const RANGE_DAYS = 30;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const accClass = (email) => {
+  const i = google.accounts.findIndex((a) => a.email === email);
+  return i < 0 ? 'acc-local' : 'acc-' + (i % ACCOUNT_COLORS);
+};
 
 const fmtTime = (d) => d.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
+function startOfToday() { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
 function dayLabel(d) {
-  const today = new Date(); today.setHours(0, 0, 0, 0);
   const day = new Date(d); day.setHours(0, 0, 0, 0);
-  const diff = Math.round((day - today) / DAY_MS);
+  const diff = Math.round((day - startOfToday()) / DAY_MS);
   if (diff === 0) return 'Heute';
   if (diff === 1) return 'Morgen';
   return day.toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 function relDate(s) {
   const d = new Date(s);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  if (d >= today) return fmtTime(d);
+  if (d >= startOfToday()) return fmtTime(d);
   return d.toLocaleDateString('de-CH', { day: 'numeric', month: 'short' });
 }
 
@@ -58,15 +66,20 @@ export async function loadPlanner() {
   const params = new URLSearchParams(location.search);
   if (params.has('google')) {
     const status = params.get('google');
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.hash);
     if (status !== 'ok') google.error = 'Die Verbindung mit Google hat nicht geklappt (' + status + ').';
   }
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && connected()) loadGoogle();
+  }, REFRESH_MS);
   await Promise.all([loadTodos(), loadEvents(), loadGoogle()]);
 }
 
 export function clearPlanner() {
+  clearInterval(refreshTimer);
   todos = []; events = []; gEvents = []; mails = [];
-  google = { accounts: [], configured: true, error: null };
+  google = { accounts: [], configured: true, error: null, loading: false };
 }
 
 async function loadTodos() {
@@ -78,7 +91,7 @@ async function loadTodos() {
 }
 
 async function loadEvents() {
-  const from = new Date(); from.setHours(0, 0, 0, 0);
+  const from = startOfToday();
   const to = new Date(from.getTime() + RANGE_DAYS * DAY_MS);
   const { data, error } = await sb.from('events').select('*')
     .gte('starts_at', from.toISOString()).lt('starts_at', to.toISOString()).order('starts_at');
@@ -89,12 +102,13 @@ async function loadEvents() {
 
 async function loadGoogle() {
   if (!sb) return;
-  fill($('mail-list'), el('p', { class: 'muted' }, 'Lade …'));
+  google.loading = true;
+  renderMails();
   try {
     const status = await google_('status');
     google = { ...google, ...status };
     if (connected()) {
-      const from = new Date(); from.setHours(0, 0, 0, 0);
+      const from = startOfToday();
       const to = new Date(from.getTime() + RANGE_DAYS * DAY_MS);
       const [m, c] = await Promise.all([
         google_('mails'),
@@ -108,24 +122,79 @@ async function loadGoogle() {
   } catch (e) {
     google.error = e.message;
   }
+  google.loading = false;
   renderMails();
   renderEvents();
 }
 
-// ---------- Mails ----------
+// ---------- Übersicht (Kacheln + Heute) ----------
 
-function renderMails() {
-  const box = $('mail-list');
-  $('mail-count').textContent = connected() ? String(mails.length) : '';
-  $('mail-refresh').hidden = !connected();
-  renderAccountSelect();
-  if (!google.configured) {
-    fill(box, el('p', { class: 'muted' },
-      'Gmail ist noch nicht eingerichtet. Sobald die Google-Zugangsdaten hinterlegt sind, erscheint hier ein Knopf zum Verbinden.'));
-    return;
+function setTile(kind, n, sub) {
+  $(`tile-${kind}-n`).textContent = n;
+  $(`tile-${kind}-sub`).textContent = sub;
+}
+
+function allEvents() {
+  return [
+    ...gEvents.map((e) => ({ ...e, source: 'google' })),
+    ...events.map((e) => ({ ...e, source: 'local' })),
+  ].map((e) => ({ ...e, start: e.starts_at.length === 10 ? new Date(e.starts_at + 'T00:00') : new Date(e.starts_at) }))
+    .sort((a, b) => a.start - b.start);
+}
+
+function renderOverview() {
+  // Mails
+  if (!google.configured || !connected()) {
+    setTile('mail', '–', 'Google noch nicht verbunden');
+  } else {
+    const unread = mails.filter((m) => m.unread).length;
+    setTile('mail', unread, plural(mails.length, 'Mail wartet auf Antwort', 'Mails warten auf Antwort'));
   }
-  const btn = el('button', { class: connected() ? 'linkish' : 'btn', type: 'button' },
-    connected() ? '+ weiteres Konto verbinden' : 'Mit Google verbinden');
+  $('tab-count-mails').textContent = mails.length ? String(mails.length) : '';
+
+  // Termine heute
+  const todayKey = isoDay(new Date());
+  const today = allEvents().filter((e) => isoDay(e.start) === todayKey);
+  const now = new Date();
+  const next = today.find((e) => !e.all_day && e.start >= now);
+  setTile('event', today.length,
+    next ? `Nächster: ${fmtTime(next.start)} ${next.title}` : today.length ? 'Keine weiteren heute' : 'Freier Tag');
+
+  // Todos
+  const open = todos.filter((t) => !t.done);
+  const overdue = open.filter((t) => t.due_date && t.due_date < todayKey).length;
+  const dueToday = open.filter((t) => t.due_date === todayKey).length;
+  setTile('todo', open.length,
+    overdue ? `${overdue} überfällig` : dueToday ? `${dueToday} heute fällig` : open.length ? 'Nichts dringend' : 'Alles erledigt');
+  document.querySelector('.tile-todo').classList.toggle('alert', overdue > 0);
+  $('tab-count-todos').textContent = open.length ? String(open.length) : '';
+
+  // Heute-Block
+  fill($('today-events'), today.length
+    ? el('ul', { class: 'list' }, today.map(eventItem))
+    : el('p', { class: 'muted' }, 'Heute stehen keine Termine an.'));
+  const due = open.filter((t) => t.due_date && t.due_date <= todayKey);
+  fill($('today-todos'), due.length
+    ? el('ul', { class: 'list' }, due.map((t) => todoItem(t, true)))
+    : el('p', { class: 'muted' }, 'Nichts fällig. 🎉'));
+}
+
+export function setInstaStats(posts) {
+  const published = posts.filter((p) => p.status === 'published');
+  const pending = posts.filter((p) => p.status === 'draft' || p.status === 'ready').length;
+  const failed = posts.filter((p) => p.status === 'failed').length;
+  const last = published.map((p) => p.published_at).filter(Boolean).sort().pop();
+  setTile('insta', published.length,
+    failed ? `${failed} fehlgeschlagen` : pending ? `${pending} in Arbeit`
+      : last ? 'Zuletzt ' + new Date(last).toLocaleDateString('de-CH', { day: 'numeric', month: 'short' }) : 'veröffentlicht');
+  document.querySelector('.tile-insta').classList.toggle('alert', failed > 0);
+}
+
+// ---------- Mails (nach Konto) ----------
+
+function connectButton() {
+  const btn = el('button', { class: connected() ? 'btn ghost small' : 'btn', type: 'button' },
+    connected() ? '+ Weiteres Konto verbinden' : 'Mit Google verbinden');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
@@ -137,31 +206,60 @@ function renderMails() {
       renderMails();
     }
   });
-  if (!connected()) {
-    fill(box,
-      el('p', { class: 'muted' }, 'Verbinde dein Google-Konto, um unbeantwortete Mails und deine Kalendertermine hier zu sehen.'),
-      btn,
-      google.error && el('p', { class: 'error' }, google.error),
-    );
-    return;
-  }
-  const items = mails.map((m) => el('li', { class: 'mail' + (m.unread ? ' unread' : '') },
+  return btn;
+}
+
+function mailItem(m) {
+  return el('li', { class: 'mail' + (m.unread ? ' unread' : '') },
     el('a', { href: m.link, target: '_blank', rel: 'noopener' },
       el('div', { class: 'row' }, el('b', {}, m.from), el('time', { datetime: m.date }, relDate(m.date))),
-      google.accounts.length > 1 && el('small', { class: 'tag' }, m.account),
       el('div', { class: 'subject' }, m.subject || '(ohne Betreff)'),
       el('div', { class: 'snippet' }, m.snippet),
     ),
-  ));
-  fill(box,
-    items.length ? el('ul', { class: 'list' }, items) : el('p', { class: 'muted' }, 'Alles beantwortet. 🎉'),
+  );
+}
+
+function renderMails() {
+  const box = $('mail-list');
+  $('mail-refresh').hidden = !connected();
+  $('mail-refresh').disabled = google.loading;
+  $('mail-refresh').textContent = google.loading ? 'Lädt …' : 'Neu laden';
+  renderAccountSelect();
+  renderOverview();
+
+  if (!google.configured) {
+    fill(box, el('p', { class: 'muted' }, 'Gmail ist noch nicht eingerichtet.'));
+    fill($('mail-foot'));
+    return;
+  }
+  if (!connected()) {
+    fill(box, el('article', { class: 'panel accent-mail' },
+      el('p', { class: 'muted' }, google.loading ? 'Lade …'
+        : 'Verbinde dein Google-Konto, um unbeantwortete Mails und deine Kalendertermine hier zu sehen.'),
+      !google.loading && connectButton()));
+    fill($('mail-foot'), google.error && el('p', { class: 'error' }, google.error));
+    return;
+  }
+
+  fill(box, google.accounts.map((a) => {
+    const list = mails.filter((m) => m.account === a.email);
+    const unread = list.filter((m) => m.unread).length;
+    return el('article', { class: 'panel account ' + accClass(a.email) },
+      el('header', {},
+        el('h2', {}, el('span', { class: 'dot' }), el('span', { class: 'addr' }, a.email)),
+        el('span', { class: 'count' }, list.length)),
+      unread ? el('small', { class: 'muted' }, plural(unread, 'ungelesen', 'ungelesen')) : null,
+      list.length ? el('ul', { class: 'list' }, list.map(mailItem))
+        : el('p', { class: 'muted' }, google.loading ? 'Lade …' : 'Alles beantwortet. 🎉'),
+      el('button', {
+        class: 'linkish quiet', type: 'button', onclick: () => disconnectGoogle(a.email),
+      }, 'Konto trennen'),
+    );
+  }));
+  fill($('mail-foot'),
     google.error && el('p', { class: 'error' }, google.error),
-    el('details', { class: 'foot' },
-      el('summary', {}, `Verbundene Konten (${google.accounts.length})`),
-      el('ul', { class: 'accounts' }, google.accounts.map((a) => el('li', {},
-        a.email, ' ',
-        el('button', { class: 'linkish', type: 'button', onclick: () => disconnectGoogle(a.email) }, 'trennen')))),
-      btn),
+    el('div', { class: 'foot' }, connectButton(),
+      el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung und no-reply-Absender sind ausgeblendet.')),
   );
 }
 
@@ -184,27 +282,24 @@ function renderAccountSelect() {
 // ---------- Termine ----------
 
 function renderEvents() {
-  const all = [
-    ...gEvents.map((e) => ({ ...e, source: 'google' })),
-    ...events.map((e) => ({ ...e, source: 'local' })),
-  ].sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
-
   const groups = new Map();
-  for (const e of all) {
-    const start = e.all_day ? new Date(e.starts_at.slice(0, 10) + 'T00:00') : new Date(e.starts_at);
-    const key = isoDay(start);
-    if (!groups.has(key)) groups.set(key, { label: dayLabel(start), items: [] });
-    groups.get(key).items.push({ ...e, start });
+  for (const e of allEvents()) {
+    const key = isoDay(e.start);
+    if (!groups.has(key)) groups.set(key, { label: dayLabel(e.start), items: [] });
+    groups.get(key).items.push(e);
   }
-
   const out = [];
   for (const { label, items } of groups.values()) {
     out.push(el('h3', { class: 'day' }, label));
     out.push(el('ul', { class: 'list' }, items.map(eventItem)));
   }
-  fill($('event-list'), ...(out.length ? out
-    : [el('p', { class: 'muted' }, `Keine Termine in den nächsten ${RANGE_DAYS} Tagen.`)]));
+  fill($('event-list'), out.length ? out : el('p', { class: 'muted' }, `Keine Termine in den nächsten ${RANGE_DAYS} Tagen.`));
+  fill($('event-legend'), connected() && [
+    ...google.accounts.map((a) => el('span', { class: accClass(a.email) }, el('span', { class: 'dot' }), a.email)),
+    events.length ? el('span', { class: 'acc-local' }, el('span', { class: 'dot' }), 'Dashboard') : null,
+  ]);
   $('event-target').hidden = connected();
+  renderOverview();
 }
 
 function eventItem(e) {
@@ -222,10 +317,11 @@ function eventItem(e) {
     },
   }, '×');
   const title = e.link ? el('a', { href: e.link, target: '_blank', rel: 'noopener' }, e.title) : e.title;
-  return el('li', { class: 'event' },
+  const sub = [e.location, e.calendar && e.calendar !== e.account ? e.calendar : null].filter(Boolean).join(' · ');
+  return el('li', { class: 'event ' + (e.source === 'local' ? 'acc-local' : accClass(e.account)) },
+    el('span', { class: 'bar' }),
     el('span', { class: 'when' }, when),
-    el('div', { class: 'what' }, el('b', {}, title),
-      (e.location || (e.calendar && google.accounts.length > 0)) && el('small', {}, [e.location, e.calendar].filter(Boolean).join(' · '))),
+    el('div', { class: 'what' }, el('b', {}, title), sub && el('small', {}, sub)),
     del,
   );
 }
@@ -240,16 +336,15 @@ async function addEvent(ev) {
   if (!allDay && !time) { $('event-error').textContent = 'Bitte eine Uhrzeit angeben oder „ganztägig“ wählen.'; return; }
   const start = allDay ? new Date(date + 'T00:00') : new Date(`${date}T${time}`);
   let end = null;
-  if (allDay) end = new Date(start.getTime() + DAY_MS);
-  else if (f.end.value) end = new Date(`${date}T${f.end.value}`);
+  if (!allDay && f.end.value) end = new Date(`${date}T${f.end.value}`);
   if (end && end < start) { $('event-error').textContent = 'Das Ende liegt vor dem Beginn.'; return; }
 
   const item = {
     title: f.title.value.trim(),
     location: f.location.value.trim() || null,
     all_day: allDay,
-    starts_at: allDay ? date : start.toISOString(),
-    ends_at: allDay ? null : end && end.toISOString(),
+    starts_at: start.toISOString(),
+    ends_at: end && end.toISOString(),
   };
   btn.disabled = true;
   $('event-error').textContent = '';
@@ -257,14 +352,10 @@ async function addEvent(ev) {
     const account = connected() ? f.account.value : '';
     if (account) {
       const { event } = await google_('create-event', {
-        ...item,
-        account,
-        date,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...item, account, date, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       gEvents.push(event);
     } else {
-      if (allDay) item.starts_at = start.toISOString();
       const { data, error } = await sb.from('events').insert(item).select().single();
       if (error) throw error;
       events.push(data);
@@ -287,28 +378,28 @@ function listNames() {
 function renderTodos() {
   const names = listNames();
   if (todoList !== 'Alle' && !names.includes(todoList)) todoList = 'Alle';
-  fill($('todo-lists'), ...['Alle', ...names].map((n) => {
+  fill($('todo-lists'), ['Alle', ...names].map((n) => {
     const open = todos.filter((t) => !t.done && (n === 'Alle' || t.list === n)).length;
     const b = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(todoList === n) },
       n, open ? el('span', { class: 'count' }, open) : null);
     b.addEventListener('click', () => { todoList = n; renderTodos(); });
     return b;
   }));
-  fill($('list-names'), ...names.map((n) => el('option', { value: n })));
+  fill($('list-names'), names.map((n) => el('option', { value: n })));
   if (todoList !== 'Alle') $('todo-list-input').value = todoList;
 
   const shown = todos.filter((t) => todoList === 'Alle' || t.list === todoList);
   const open = shown.filter((t) => !t.done);
   const done = shown.filter((t) => t.done);
-  $('todo-count').textContent = String(todos.filter((t) => !t.done).length);
-  fill($('todo-items'), 
-    open.length ? el('ul', { class: 'list' }, open.map(todoItem)) : el('p', { class: 'muted' }, 'Nichts offen.'),
+  fill($('todo-items'),
+    open.length ? el('ul', { class: 'list' }, open.map((t) => todoItem(t))) : el('p', { class: 'muted' }, 'Nichts offen.'),
     done.length ? el('details', {}, el('summary', {}, `Erledigt (${done.length})`),
-      el('ul', { class: 'list' }, done.map(todoItem))) : null,
+      el('ul', { class: 'list' }, done.map((t) => todoItem(t)))) : null,
   );
+  renderOverview();
 }
 
-function todoItem(t) {
+function todoItem(t, compact = false) {
   const today = isoDay(new Date());
   const overdue = !t.done && t.due_date && t.due_date < today;
   const due = t.due_date && el('small', { class: overdue ? 'overdue' : '' },
@@ -317,9 +408,9 @@ function todoItem(t) {
   box.addEventListener('change', () => updateTodo(t, { done: box.checked, done_at: box.checked ? new Date().toISOString() : null }));
   return el('li', { class: 'todo' + (t.done ? ' done' : '') },
     el('label', {}, box, el('span', {}, t.title)),
-    todoList === 'Alle' && el('small', { class: 'tag' }, t.list),
+    (compact || todoList === 'Alle') && el('small', { class: 'tag' }, t.list),
     due,
-    el('button', {
+    !compact && el('button', {
       class: 'icon', type: 'button', title: 'Löschen', 'aria-label': 'Todo löschen',
       onclick: () => deleteTodo(t),
     }, '×'),

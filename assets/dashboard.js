@@ -1,6 +1,6 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { $, el } from './util.js';
-import { initPlanner, loadPlanner, clearPlanner } from './planner.js';
+import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js';
 // supabase-js 2.120.1 (UMD-Build, lokal in assets/vendor/), stellt window.supabase bereit.
 const { createClient } = window.supabase;
 
@@ -31,21 +31,32 @@ function showLogin(message = '') {
   $('login-msg').textContent = message;
 }
 
+const TABS = ['overview', 'mails', 'events', 'todos', 'insta'];
+
 function showTab(name) {
+  if (!TABS.includes(name)) name = 'overview';
   for (const b of document.querySelectorAll('.tabs [data-tab]')) {
     const active = b.dataset.tab === name;
     b.setAttribute('aria-selected', String(active));
     $('tab-' + b.dataset.tab).hidden = !active;
   }
+  // Reiter in der Adresse merken, damit er beim Neuladen erhalten bleibt
+  if (location.hash.slice(1) !== name) history.replaceState(null, '', name === 'overview' ? location.pathname : '#' + name);
 }
-for (const b of document.querySelectorAll('.tabs [data-tab]')) {
-  b.addEventListener('click', () => showTab(b.dataset.tab));
-}
+// Reiter und Kacheln (data-goto) wechseln den Bereich
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-tab], [data-goto]');
+  if (!t) return;
+  showTab(t.dataset.tab || t.dataset.goto);
+  if (t.dataset.goto) window.scrollTo({ top: 0 });
+});
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 
 async function showDashboard() {
   loginView.hidden = true;
   dashView.hidden = false;
   $('today').textContent = new Date().toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long' });
+  showTab(location.hash.slice(1));
   loadPlanner();
   loadPosts();
 }
@@ -123,6 +134,7 @@ function card(p) {
 }
 
 function render() {
+  setInstaStats(posts);
   renderStats();
   renderFilters();
   const visible = filter === 'all' ? posts : posts.filter((p) => p.status === filter);
