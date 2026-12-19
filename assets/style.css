@@ -208,3 +208,9 @@ details p { white-space: pre-wrap; margin: 0.5rem 0 0; }
 }
 .icon:hover, .icon:focus-visible { color: var(--fg); background: var(--line); }
 .linkish { appearance: none; background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: inherit; }
+
+/* Textseiten */
+.prose { max-width: 42rem; padding-top: 3rem; padding-bottom: 3rem; }
+.prose h1 { font-weight: 400; font-size: 1.6rem; }
+.prose h2 { font-weight: 500; font-size: 1.05rem; margin-top: 2rem; }
+.prose p { color: var(--fg); }
