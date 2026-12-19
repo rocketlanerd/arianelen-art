@@ -10,10 +10,14 @@
 //   APP_URL (optional)                      – Standard: https://arianelen.art/dashboard/
 // Weiterleitungs-URI bei Google: https://<projekt>.supabase.co/functions/v1/google/callback
 //
+// Push: Ein Cron-Job (pg_cron, alle 2 Minuten) ruft diese Funktion mit dem Header x-cron-secret auf
+// (Wert aus public.push_config). Dann werden neue Mails gesucht und als Web-Push verschickt.
+//
 // Muss mit "verify_jwt = false" laufen, weil Google beim Callback kein Supabase-Login mitschickt.
 // Alle anderen Aufrufe prüfen das Login selbst.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import webpush from 'npm:web-push@3.6.7';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -238,6 +242,92 @@ function mapEvent(e: any, account: string, calendar: string) {
   };
 }
 
+// ---------- Push-Benachrichtigungen ----------
+
+async function pushConfig() {
+  const { data, error } = await db.from('push_config').select('*').eq('id', 1).single();
+  if (error) throw new Error(error.message);
+  if (data.vapid_public && data.vapid_private) return data;
+  // Schlüssel einmalig hier erzeugen, damit der private Schlüssel den Server nie verlässt
+  const k = webpush.generateVAPIDKeys();
+  await db.from('push_config').update({ vapid_public: k.publicKey, vapid_private: k.privateKey }).eq('id', 1).is('vapid_public', null);
+  const { data: again } = await db.from('push_config').select('*').eq('id', 1).single();
+  return again;
+}
+
+async function sendPush(userId: string, payload: Record<string, unknown>) {
+  const cfg = await pushConfig();
+  const { data: subs } = await db.from('push_subscriptions').select('id, endpoint, p256dh, auth').eq('user_id', userId);
+  let sent = 0;
+  for (const s of subs ?? []) {
+    try {
+      await webpush.sendNotification(
+        { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+        JSON.stringify(payload),
+        { vapidDetails: { subject: 'https://arianelen.art', publicKey: cfg.vapid_public, privateKey: cfg.vapid_private }, TTL: 3600, urgency: 'high' },
+      );
+      sent++;
+    } catch (e: any) {
+      // Abo abgelaufen oder auf dem Gerät entfernt
+      if (e?.statusCode === 404 || e?.statusCode === 410) await db.from('push_subscriptions').delete().eq('id', s.id);
+      else console.error('push failed', e?.statusCode, e?.body ?? e?.message);
+    }
+  }
+  return sent;
+}
+
+// Sucht seit dem letzten Lauf neu eingetroffene, ungelesene Mails und meldet sie per Push.
+async function checkNewMails() {
+  const runStart = Date.now();
+  const { data: subs } = await db.from('push_subscriptions').select('user_id');
+  const usersWithPush = new Set((subs ?? []).map((s) => s.user_id));
+  const { data: accs } = await db.from('google_accounts').select('user_id, email, refresh_token, scope, notified_until');
+  let notified = 0;
+  for (const acc of accs ?? []) {
+    const since = acc.notified_until ? new Date(acc.notified_until).getTime() : null;
+    if (!usersWithPush.has(acc.user_id) || since === null) {
+      await db.from('google_accounts').update({ notified_until: new Date(runStart).toISOString() })
+        .eq('user_id', acc.user_id).eq('email', acc.email);
+      continue;
+    }
+    try {
+      const q = `${MAIL_QUERY} is:unread after:${Math.floor(since / 1000) - 60}`;
+      const list = await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10&q=${encodeURIComponent(q)}`);
+      const msgs = await Promise.all((list.messages ?? []).map((m: { id: string }) =>
+        gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)));
+      const fresh = msgs.filter((m: any) => Number(m.internalDate) > since
+        && !(m.labelIds ?? []).includes('SENT') && !AUTOMATED.test(headerOf(m, 'From')));
+      let until = Math.max(since, runStart - 120_000);
+      for (const m of msgs) until = Math.max(until, Number(m.internalDate));
+      if (fresh.length) {
+        const first = fresh[0];
+        const payload = fresh.length === 1
+          ? { title: senderName(headerOf(first, 'From')), body: `${headerOf(first, 'Subject') || '(ohne Betreff)'}\n${decodeEntities(first.snippet ?? '')}`,
+              tag: 'mail-' + first.threadId, url: '/dashboard/#mails', account: acc.email }
+          : { title: `${fresh.length} neue Mails`, body: `${acc.email}: ${fresh.map((m: any) => senderName(headerOf(m, 'From'))).join(', ')}`,
+              tag: 'mails-' + acc.email, url: '/dashboard/#mails', account: acc.email };
+        notified += await sendPush(acc.user_id, payload);
+      }
+      await db.from('google_accounts').update({ notified_until: new Date(until).toISOString() })
+        .eq('user_id', acc.user_id).eq('email', acc.email);
+    } catch (e) {
+      console.error('check failed', acc.email, e instanceof Error ? e.message : e);
+    }
+  }
+  return { accounts: accs?.length ?? 0, notified };
+}
+
+async function isCron(req: Request) {
+  const given = req.headers.get('x-cron-secret');
+  if (!given) return false;
+  const { data } = await db.from('push_config').select('cron_secret').eq('id', 1).single();
+  const a = new TextEncoder().encode(given), b = new TextEncoder().encode(data?.cron_secret ?? '');
+  if (!b.length || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 // ---------- Aktionen ----------
 
 async function handle(userId: string, body: any) {
@@ -323,6 +413,12 @@ async function handle(userId: string, body: any) {
       }
       return { ok: true };
     }
+    case 'push-key':
+      return { key: (await pushConfig()).vapid_public };
+    case 'push-test': {
+      const sent = await sendPush(userId, { title: 'Benachrichtigungen aktiv ✓', body: 'So sieht es aus, wenn eine neue Mail kommt.', tag: 'test', url: '/dashboard/#mails' });
+      return { sent };
+    }
     case 'disconnect': {
       const acc = (await accounts(userId)).find((a) => a.email === body.email);
       if (!acc) return { ok: true };
@@ -372,6 +468,7 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers });
   if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'Nicht erlaubt.' }), { status: 405, headers });
   try {
+    if (await isCron(req)) return new Response(JSON.stringify(await checkNewMails()), { headers });
     const userId = await currentUser(req);
     const body = await req.json().catch(() => ({}));
     return new Response(JSON.stringify(await handle(userId, body)), { headers });
