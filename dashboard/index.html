@@ -30,15 +30,70 @@
   <div class="wrap" id="dash-view" hidden>
     <header class="topbar">
       <div>
-        <h1>Instagram-Posts</h1>
-        <small>@die.debuggerin</small>
+        <h1>Mein Dashboard</h1>
+        <small id="today"></small>
       </div>
       <button class="btn ghost" id="logout" type="button">Abmelden</button>
     </header>
-    <section class="stats" id="stats"></section>
-    <nav class="filters" id="filters" aria-label="Filter"></nav>
-    <section class="grid" id="posts"></section>
-    <p class="empty" id="empty" hidden></p>
+    <nav class="tabs" role="tablist" aria-label="Bereiche">
+      <button type="button" role="tab" data-tab="overview" aria-selected="true">Übersicht</button>
+      <button type="button" role="tab" data-tab="insta" aria-selected="false">Instagram</button>
+    </nav>
+
+    <section id="tab-overview" class="overview">
+      <article class="panel" id="panel-mails">
+        <header><h2>Mails zu beantworten <span class="count" id="mail-count"></span></h2>
+          <button class="icon" id="mail-refresh" type="button" title="Neu laden" aria-label="Mails neu laden" hidden>↻</button></header>
+        <div id="mail-list"></div>
+      </article>
+
+      <article class="panel" id="panel-events">
+        <header><h2>Termine</h2></header>
+        <form id="event-form" class="add">
+          <input name="title" placeholder="Neuer Termin" required maxlength="300" aria-label="Titel">
+          <div class="row">
+            <input type="date" name="date" id="event-date" required aria-label="Datum">
+            <input type="time" name="time" id="event-time" aria-label="Beginn">
+            <input type="time" name="end" id="event-end" aria-label="Ende (optional)" title="Ende (optional)">
+          </div>
+          <div class="row">
+            <input name="location" placeholder="Ort (optional)" maxlength="300" aria-label="Ort">
+            <label class="check"><input type="checkbox" name="allday" id="event-allday"> ganztägig</label>
+          </div>
+          <div class="row">
+            <select name="account" id="event-account" aria-label="Kalender" hidden></select>
+            <button class="btn" type="submit">Eintragen</button>
+          </div>
+          <small class="muted" id="event-target">Neue Termine werden hier im Dashboard gespeichert.</small>
+          <p class="msg" id="event-error" role="alert"></p>
+        </form>
+        <div id="event-list"></div>
+      </article>
+
+      <article class="panel" id="panel-todos">
+        <header><h2>Todos <span class="count" id="todo-count"></span></h2></header>
+        <nav class="filters" id="todo-lists" aria-label="Listen"></nav>
+        <form id="todo-form" class="add">
+          <input name="title" placeholder="Neues Todo" required maxlength="500" aria-label="Todo">
+          <div class="row">
+            <input name="list" id="todo-list-input" list="list-names" placeholder="Liste (z. B. Einkauf)" maxlength="60" aria-label="Liste">
+            <input type="date" name="due" aria-label="Fällig am (optional)" title="Fällig am (optional)">
+            <button class="btn" type="submit">+</button>
+          </div>
+          <datalist id="list-names"></datalist>
+          <p class="msg" id="todo-error" role="alert"></p>
+        </form>
+        <div id="todo-items"></div>
+      </article>
+    </section>
+
+    <section id="tab-insta" hidden>
+      <header class="subhead"><h2>Instagram-Posts</h2><small>@die.debuggerin</small></header>
+      <section class="stats" id="stats"></section>
+      <nav class="filters" id="filters" aria-label="Filter"></nav>
+      <section class="grid" id="posts"></section>
+      <p class="empty" id="empty" hidden></p>
+    </section>
   </div>
 </body>
 </html>

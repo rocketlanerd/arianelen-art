@@ -1,0 +1,308 @@
+// Supabase Edge Function "google": verbindet das Dashboard mit Gmail und Google Kalender.
+//
+// Die Google-Zugangsdaten (Refresh-Tokens) liegen nur in der Tabelle public.google_accounts,
+// die ausschliesslich mit dem service_role-Schlüssel lesbar ist. Der Browser bekommt nie ein Token,
+// sondern nur fertige Listen (Mails, Termine).
+//
+// Benötigte Secrets (Supabase > Edge Functions > Secrets):
+//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET  – aus der Google Cloud Console (OAuth-Client "Webanwendung")
+//   OAUTH_STATE_SECRET (optional)           – Schlüssel für das Login-"state"; Standard: service_role-Schlüssel
+//   APP_URL (optional)                      – Standard: https://arianelen.art/dashboard/
+// Weiterleitungs-URI bei Google: https://<projekt>.supabase.co/functions/v1/google/callback
+//
+// Muss mit "verify_jwt = false" laufen, weil Google beim Callback kein Supabase-Login mitschickt.
+// Alle anderen Aufrufe prüfen das Login selbst.
+
+import { createClient } from 'npm:@supabase/supabase-js@2';
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const CLIENT_ID = Deno.env.get('GOOGLE_CLIENT_ID') ?? '';
+const CLIENT_SECRET = Deno.env.get('GOOGLE_CLIENT_SECRET') ?? '';
+const STATE_SECRET = Deno.env.get('OAUTH_STATE_SECRET') || SERVICE_KEY;
+const APP_URL = Deno.env.get('APP_URL') ?? 'https://arianelen.art/dashboard/';
+const REDIRECT_URI = `${SUPABASE_URL}/functions/v1/google/callback`;
+const ALLOWED_ORIGINS = ['https://arianelen.art', 'https://www.arianelen.art'];
+
+const SCOPES = [
+  'openid',
+  'email',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
+].join(' ');
+
+const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
+const configured = () => Boolean(CLIENT_ID && CLIENT_SECRET && STATE_SECRET);
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+// ---------- Hilfsfunktionen ----------
+
+function cors(req: Request) {
+  const origin = req.headers.get('origin') ?? '';
+  return {
+    'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+const b64url = (buf: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = (s: string) => atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+
+async function hmac(data: string) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(STATE_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64url(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+}
+
+async function makeState(userId: string) {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ u: userId, exp: Date.now() + 10 * 60_000 })));
+  return `${payload}.${await hmac(payload)}`;
+}
+
+async function readState(state: string): Promise<string | null> {
+  const [payload, sig] = state.split('.');
+  if (!payload || !sig || sig !== await hmac(payload)) return null;
+  const { u, exp } = JSON.parse(fromB64url(payload));
+  return typeof u === 'string' && exp > Date.now() ? u : null;
+}
+
+async function currentUser(req: Request): Promise<string> {
+  const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!token) throw new HttpError(401, 'Nicht angemeldet.');
+  const { data, error } = await db.auth.getUser(token);
+  if (error || !data.user) throw new HttpError(401, 'Nicht angemeldet.');
+  const { data: ok } = await db.rpc('dashboard_user_check', { uid: data.user.id });
+  if (!ok) throw new HttpError(403, 'Dieses Konto ist für das Dashboard nicht freigeschaltet.');
+  return data.user.id;
+}
+
+type Account = { email: string; refresh_token: string };
+
+async function accounts(userId: string): Promise<Account[]> {
+  const { data, error } = await db.from('google_accounts')
+    .select('email, refresh_token').eq('user_id', userId).order('created_at');
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
+const tokenCache = new Map<string, { token: string; exp: number }>();
+
+async function accessToken(acc: Account): Promise<string> {
+  const hit = tokenCache.get(acc.refresh_token);
+  if (hit && hit.exp > Date.now() + 60_000) return hit.token;
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: CLIENT_ID, client_secret: CLIENT_SECRET,
+      refresh_token: acc.refresh_token, grant_type: 'refresh_token',
+    }),
+  });
+  const j = await res.json();
+  if (!res.ok) throw new Error(`Google-Konto ${acc.email} muss neu verbunden werden (${j.error ?? res.status}).`);
+  tokenCache.set(acc.refresh_token, { token: j.access_token, exp: Date.now() + j.expires_in * 1000 });
+  return j.access_token;
+}
+
+async function gapi(acc: Account, url: string, init: RequestInit = {}) {
+  const res = await fetch(url, {
+    ...init,
+    headers: { ...(init.headers ?? {}), authorization: `Bearer ${await accessToken(acc)}`, 'content-type': 'application/json' },
+  });
+  if (res.status === 204) return null;
+  const j = await res.json();
+  if (!res.ok) throw new Error(`Google (${acc.email}): ${j.error?.message ?? res.status}`);
+  return j;
+}
+
+const decodeEntities = (s: string) => s
+  .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+  .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+function senderName(from: string) {
+  const m = from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/);
+  return m ? (m[1].trim() || m[2]) : from.trim();
+}
+
+// ---------- Mails ----------
+
+const MAIL_QUERY = 'in:inbox newer_than:30d -category:promotions -category:social -category:updates -category:forums';
+const AUTOMATED = /(no-?reply|do-?not-?reply|mailer-daemon|notifications?@|newsletter)/i;
+
+async function mailsFor(acc: Account) {
+  const list = await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=30&q=${encodeURIComponent(MAIL_QUERY)}`);
+  const threads = await Promise.all((list.threads ?? []).map((t: { id: string }) =>
+    gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${t.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)));
+  const out = [];
+  for (const t of threads) {
+    const msgs = t.messages ?? [];
+    const last = msgs[msgs.length - 1];
+    if (!last) continue;
+    const header = (m: any, name: string) =>
+      (m.payload?.headers ?? []).find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+    const from = header(last, 'From');
+    // Letzte Nachricht ist von mir -> bereits beantwortet. Automatische Absender brauchen keine Antwort.
+    if ((last.labelIds ?? []).includes('SENT') || from.toLowerCase().includes(acc.email.toLowerCase())) continue;
+    if (AUTOMATED.test(from)) continue;
+    out.push({
+      id: t.id,
+      account: acc.email,
+      from: senderName(from),
+      subject: header(msgs[0], 'Subject'),
+      snippet: decodeEntities(last.snippet ?? ''),
+      date: new Date(Number(last.internalDate)).toISOString(),
+      unread: msgs.some((m: any) => (m.labelIds ?? []).includes('UNREAD')),
+      link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(acc.email)}#inbox/${t.id}`,
+    });
+  }
+  return out;
+}
+
+// ---------- Kalender ----------
+
+async function eventsFor(acc: Account, timeMin: string, timeMax: string) {
+  const cals = await gapi(acc, 'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader');
+  const visible = (cals.items ?? []).filter((c: any) => c.selected !== false && !c.hidden);
+  const lists = await Promise.all(visible.map(async (c: any) => {
+    const qs = new URLSearchParams({ timeMin, timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '100' });
+    const r = await gapi(acc, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(c.id)}/events?${qs}`);
+    return (r.items ?? [])
+      .filter((e: any) => e.status !== 'cancelled'
+        && !(e.attendees ?? []).some((a: any) => a.self && a.responseStatus === 'declined'))
+      .map((e: any) => mapEvent(e, acc.email, c.primary ? acc.email : (c.summaryOverride ?? c.summary)));
+  }));
+  return lists.flat();
+}
+
+function mapEvent(e: any, account: string, calendar: string) {
+  return {
+    id: e.id,
+    account,
+    calendar,
+    title: e.summary ?? '(ohne Titel)',
+    all_day: Boolean(e.start?.date),
+    starts_at: e.start?.dateTime ?? e.start?.date,
+    ends_at: e.start?.date ? null : e.end?.dateTime ?? null,
+    location: e.location ?? null,
+    link: e.htmlLink ?? null,
+  };
+}
+
+// ---------- Aktionen ----------
+
+async function handle(userId: string, body: any) {
+  switch (body.action) {
+    case 'status': {
+      if (!configured()) return { configured: false, accounts: [] };
+      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email })) };
+    }
+    case 'auth-url': {
+      if (!configured()) throw new HttpError(503, 'Google ist noch nicht eingerichtet.');
+      const qs = new URLSearchParams({
+        client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'code', scope: SCOPES,
+        access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'true',
+        state: await makeState(userId),
+      });
+      return { url: `https://accounts.google.com/o/oauth2/v2/auth?${qs}` };
+    }
+    case 'mails': {
+      const all = await Promise.allSettled((await accounts(userId)).map(mailsFor));
+      const mails = all.flatMap((r) => r.status === 'fulfilled' ? r.value : [])
+        .sort((a, b) => b.date.localeCompare(a.date));
+      const errors = all.flatMap((r) => r.status === 'rejected' ? [String(r.reason?.message ?? r.reason)] : []);
+      return { mails, errors };
+    }
+    case 'events': {
+      const all = await Promise.allSettled((await accounts(userId)).map((a) => eventsFor(a, body.from, body.to)));
+      return {
+        events: all.flatMap((r) => r.status === 'fulfilled' ? r.value : []),
+        errors: all.flatMap((r) => r.status === 'rejected' ? [String(r.reason?.message ?? r.reason)] : []),
+      };
+    }
+    case 'create-event': {
+      const acc = (await accounts(userId)).find((a) => a.email === body.account);
+      if (!acc) throw new HttpError(400, 'Unbekanntes Google-Konto.');
+      const title = String(body.title ?? '').trim().slice(0, 300);
+      if (!title) throw new HttpError(400, 'Titel fehlt.');
+      let start, end;
+      if (body.all_day) {
+        const d = new Date(body.date + 'T00:00:00Z');
+        const next = new Date(d.getTime() + 86400000).toISOString().slice(0, 10);
+        start = { date: body.date };
+        end = { date: next };
+      } else {
+        const s = new Date(body.starts_at);
+        const e = body.ends_at ? new Date(body.ends_at) : new Date(s.getTime() + 3600000);
+        start = { dateTime: s.toISOString(), timeZone: body.timezone ?? 'Europe/Zurich' };
+        end = { dateTime: e.toISOString(), timeZone: body.timezone ?? 'Europe/Zurich' };
+      }
+      const created = await gapi(acc, 'https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+        method: 'POST',
+        body: JSON.stringify({ summary: title, location: body.location || undefined, start, end }),
+      });
+      return { event: mapEvent(created, acc.email, acc.email) };
+    }
+    case 'disconnect': {
+      const acc = (await accounts(userId)).find((a) => a.email === body.email);
+      if (!acc) return { ok: true };
+      await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(acc.refresh_token)}`, { method: 'POST' })
+        .catch(() => {});
+      await db.from('google_accounts').delete().eq('user_id', userId).eq('email', acc.email);
+      return { ok: true };
+    }
+    default:
+      throw new HttpError(400, 'Unbekannte Aktion.');
+  }
+}
+
+async function callback(url: URL) {
+  const back = (status: string) => Response.redirect(`${APP_URL}?google=${status}`, 302);
+  if (url.searchParams.get('error')) return back('abgebrochen');
+  const userId = await readState(url.searchParams.get('state') ?? '');
+  const code = url.searchParams.get('code');
+  if (!userId || !code) return back('ungueltig');
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code, client_id: CLIENT_ID, client_secret: CLIENT_SECRET,
+      redirect_uri: REDIRECT_URI, grant_type: 'authorization_code',
+    }),
+  });
+  const tok = await res.json();
+  if (!res.ok || !tok.refresh_token || !tok.id_token) return back('fehler');
+  // Das ID-Token kommt direkt von Google über HTTPS, deshalb reicht hier das Auslesen.
+  const claims = JSON.parse(fromB64url(tok.id_token.split('.')[1]));
+  if (!claims.email) return back('fehler');
+
+  const { error } = await db.from('google_accounts').upsert({
+    user_id: userId, email: claims.email, refresh_token: tok.refresh_token, scope: tok.scope,
+  });
+  return back(error ? 'fehler' : 'ok');
+}
+
+Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  if (req.method === 'GET' && url.pathname.endsWith('/callback')) {
+    try { return await callback(url); } catch { return Response.redirect(`${APP_URL}?google=fehler`, 302); }
+  }
+  const headers = { ...cors(req), 'content-type': 'application/json' };
+  if (req.method === 'OPTIONS') return new Response('ok', { headers });
+  if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'Nicht erlaubt.' }), { status: 405, headers });
+  try {
+    const userId = await currentUser(req);
+    const body = await req.json().catch(() => ({}));
+    return new Response(JSON.stringify(await handle(userId, body)), { headers });
+  } catch (e) {
+    const status = e instanceof HttpError ? e.status : 500;
+    return new Response(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }), { status, headers });
+  }
+});

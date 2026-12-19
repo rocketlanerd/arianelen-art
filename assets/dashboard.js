@@ -1,10 +1,11 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { $, el } from './util.js';
+import { initPlanner, loadPlanner, clearPlanner } from './planner.js';
 // supabase-js 2.120.1 (UMD-Build, lokal in assets/vendor/), stellt window.supabase bereit.
 const { createClient } = window.supabase;
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const $ = (id) => document.getElementById(id);
 const loginView = $('login-view');
 const dashView = $('dash-view');
 
@@ -21,20 +22,6 @@ const TYPE = { CAROUSEL: 'Karussell', IMAGE: 'Bild', REELS: 'Reel', STORIES: 'St
 let posts = [];
 let filter = 'all';
 
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v == null) continue;
-    if (k === 'class') node.className = v;
-    else node.setAttribute(k, v);
-  }
-  for (const c of children) {
-    if (c == null || c === false) continue;
-    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return node;
-}
-
 const fmtDate = (s) =>
   s ? new Date(s).toLocaleString('de-CH', { dateStyle: 'medium', timeStyle: 'short' }) : '–';
 
@@ -44,9 +31,26 @@ function showLogin(message = '') {
   $('login-msg').textContent = message;
 }
 
+function showTab(name) {
+  for (const b of document.querySelectorAll('.tabs [data-tab]')) {
+    const active = b.dataset.tab === name;
+    b.setAttribute('aria-selected', String(active));
+    $('tab-' + b.dataset.tab).hidden = !active;
+  }
+}
+for (const b of document.querySelectorAll('.tabs [data-tab]')) {
+  b.addEventListener('click', () => showTab(b.dataset.tab));
+}
+
 async function showDashboard() {
   loginView.hidden = true;
   dashView.hidden = false;
+  $('today').textContent = new Date().toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long' });
+  loadPlanner();
+  loadPosts();
+}
+
+async function loadPosts() {
   const { data, error } = await supabase
     .from('posts')
     .select('id, created_at, published_at, series, status, topic, caption, hashtags, image_urls, video_url, media_type, quality_score, error')
@@ -148,8 +152,11 @@ $('login-form').addEventListener('submit', async (e) => {
 $('logout').addEventListener('click', async () => {
   await supabase.auth.signOut();
   posts = [];
+  clearPlanner();
   showLogin();
 });
+
+initPlanner(supabase);
 
 const { data: { session } } = await supabase.auth.getSession();
 if (session) showDashboard();
