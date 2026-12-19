@@ -1,6 +1,6 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261219e';
-import { $, el } from './util.js?v=20261219e';
-import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261219e';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261219f';
+import { $, el } from './util.js?v=20261219f';
+import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261219f';
 // supabase-js 2.120.1 (UMD-Build, lokal in assets/vendor/), stellt window.supabase bereit.
 const { createClient } = window.supabase;
 
