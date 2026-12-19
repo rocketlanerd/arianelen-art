@@ -3,9 +3,11 @@
 Statische Website, gehostet mit GitHub Pages unter https://arianelen.art.
 
 - `index.html`: öffentliche Startseite (bewusst ohne persönliche Angaben)
-- `dashboard/`: privater Bereich mit Login (Supabase Auth). Zeigt die automatischen Instagram-Posts.
+- `dashboard/`: privater Bereich mit Login (Supabase Auth). Reiter „Übersicht“ mit Mails zu beantworten, Terminen und Todos; Reiter „Instagram“ mit den automatischen Posts.
+- `assets/planner.js`: Übersicht (Todos und eigene Termine in Supabase, Gmail und Google Kalender über die Edge Function).
+- `supabase/functions/google/`: Edge Function, die Gmail und Google Kalender abfragt. Die Google-Tokens bleiben in Supabase (Tabelle `google_accounts`, nur service_role).
 - `assets/config.js`: Supabase-Adresse und öffentlicher Schlüssel. Hier gehört niemals ein geheimer Schlüssel hinein.
 
-Wer was sehen darf, regelt die Datenbank (Row Level Security). Nur Konten, die in `private.dashboard_users` eingetragen sind, können die Tabelle `posts` lesen. Die Tabelle `settings` ist für Browser gar nicht erreichbar.
+Wer was sehen darf, regelt die Datenbank (Row Level Security). Nur Konten, die in `private.dashboard_users` eingetragen sind, können die Tabelle `posts` lesen. Die Tabellen `todos` und `events` sieht jede Person nur mit den eigenen Zeilen, ebenfalls nur mit Freischaltung. Die Tabellen `settings` und `google_accounts` sind für Browser gar nicht erreichbar.
 
 Kein Build-Schritt: Änderungen an den Dateien sind nach dem Push auf `main` nach ca. 1 Minute online.

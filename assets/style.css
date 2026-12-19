@@ -138,3 +138,73 @@ details summary { cursor: pointer; color: var(--muted); }
 details p { white-space: pre-wrap; margin: 0.5rem 0 0; }
 .empty { color: var(--muted); text-align: center; padding: 3rem 0; }
 [hidden] { display: none !important; }
+
+/* Tabs */
+.tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--line); margin-bottom: 1.25rem; }
+.tabs button {
+  appearance: none; background: none; border: 0; color: var(--muted);
+  padding: 0.5rem 0.9rem; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.tabs button[aria-selected="true"] { color: var(--fg); border-color: var(--fg); }
+.subhead { display: flex; align-items: baseline; gap: 0.6rem; margin-bottom: 1rem; }
+.subhead h2 { font-size: 1.1rem; font-weight: 500; margin: 0; }
+.subhead small { color: var(--muted); }
+
+/* Übersicht */
+.overview { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1rem 1.1rem; display: grid; gap: 0.75rem; min-width: 0; }
+.panel > header { display: flex; align-items: center; justify-content: space-between; }
+.panel h2 { font-size: 1rem; font-weight: 500; margin: 0; display: flex; align-items: center; gap: 0.4rem; }
+.count { background: var(--line); color: var(--fg); border-radius: 999px; font-size: 0.72rem; padding: 0 0.45rem; font-weight: 500; }
+.count:empty { display: none; }
+.chip .count { margin-left: 0.35rem; }
+.chip[aria-pressed="true"] .count { background: var(--bg); color: var(--fg); }
+.muted { color: var(--muted); font-size: 0.9rem; margin: 0; }
+.panel .filters { margin: 0; }
+
+.add { display: grid; gap: 0.45rem; }
+.add .row { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }
+.add .row > input, .add .row > select { flex: 1 1 6rem; min-width: 0; }
+.add input, .add select {
+  padding: 0.45rem 0.65rem; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg); color: var(--fg); font-size: 0.9rem;
+}
+.add input:disabled { opacity: 0.4; }
+.add .btn { padding: 0.45rem 1rem; font-size: 0.9rem; }
+.add .msg:empty { display: none; }
+.check { display: flex; align-items: center; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); white-space: nowrap; }
+
+.list { list-style: none; margin: 0; padding: 0; display: grid; }
+.list > li { border-top: 1px solid var(--line); padding: 0.5rem 0; display: flex; gap: 0.5rem; align-items: center; min-width: 0; }
+.list > li:first-child { border-top: 0; }
+.day { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 500; margin: 0.6rem 0 0.1rem; }
+.event .when { font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--muted); min-width: 5.8rem; }
+.event .what { display: grid; flex: 1; min-width: 0; }
+.event .what b { font-weight: 500; font-size: 0.92rem; }
+.event .what a { text-decoration: none; }
+.event .what small { color: var(--muted); font-size: 0.8rem; }
+
+.mail a { display: grid; gap: 0.1rem; text-decoration: none; min-width: 0; flex: 1; }
+.mail .row { display: flex; justify-content: space-between; gap: 0.5rem; }
+.mail .row b { font-weight: 500; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail.unread .row b::before { content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--accent); margin-right: 0.4rem; vertical-align: middle; }
+.mail time { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.mail .subject { font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail .snippet { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail .tag { justify-self: start; }
+.foot { font-size: 0.82rem; color: var(--muted); }
+.foot .accounts { list-style: none; padding: 0; margin: 0.4rem 0; display: grid; gap: 0.2rem; }
+
+.todo label { display: flex; gap: 0.55rem; align-items: center; flex: 1; min-width: 0; cursor: pointer; font-size: 0.92rem; }
+.todo input[type=checkbox] { width: 1.05rem; height: 1.05rem; accent-color: var(--fg); flex: none; }
+.todo.done label span { text-decoration: line-through; color: var(--muted); }
+.todo small { font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
+.todo small.overdue { color: var(--bad); }
+.tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 0.45rem; font-size: 0.72rem; color: var(--muted); }
+
+.icon {
+  appearance: none; background: none; border: 0; color: var(--muted); cursor: pointer;
+  font-size: 1.1rem; line-height: 1; padding: 0.15rem 0.35rem; border-radius: 6px;
+}
+.icon:hover, .icon:focus-visible { color: var(--fg); background: var(--line); }
+.linkish { appearance: none; background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: inherit; }

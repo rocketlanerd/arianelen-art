@@ -1,0 +1,2 @@
+[functions.google]
+verify_jwt = false
