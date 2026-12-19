@@ -37,54 +37,101 @@
     </header>
     <nav class="tabs" role="tablist" aria-label="Bereiche">
       <button type="button" role="tab" data-tab="overview" aria-selected="true">Übersicht</button>
+      <button type="button" role="tab" data-tab="mails" aria-selected="false">Mails <span class="count" id="tab-count-mails"></span></button>
+      <button type="button" role="tab" data-tab="events" aria-selected="false">Termine</button>
+      <button type="button" role="tab" data-tab="todos" aria-selected="false">Todos <span class="count" id="tab-count-todos"></span></button>
       <button type="button" role="tab" data-tab="insta" aria-selected="false">Instagram</button>
     </nav>
 
-    <section id="tab-overview" class="overview">
-      <article class="panel" id="panel-mails">
-        <header><h2>Mails zu beantworten <span class="count" id="mail-count"></span></h2>
-          <button class="icon" id="mail-refresh" type="button" title="Neu laden" aria-label="Mails neu laden" hidden>↻</button></header>
-        <div id="mail-list"></div>
-      </article>
+    <section id="tab-overview">
+      <div class="tiles">
+        <button type="button" class="tile tile-mail" data-goto="mails">
+          <span class="tile-label">Neue Mails</span>
+          <b id="tile-mail-n">–</b>
+          <span class="tile-sub" id="tile-mail-sub"></span>
+        </button>
+        <button type="button" class="tile tile-event" data-goto="events">
+          <span class="tile-label">Termine heute</span>
+          <b id="tile-event-n">–</b>
+          <span class="tile-sub" id="tile-event-sub"></span>
+        </button>
+        <button type="button" class="tile tile-todo" data-goto="todos">
+          <span class="tile-label">Offene Todos</span>
+          <b id="tile-todo-n">–</b>
+          <span class="tile-sub" id="tile-todo-sub"></span>
+        </button>
+        <button type="button" class="tile tile-insta" data-goto="insta">
+          <span class="tile-label">Instagram</span>
+          <b id="tile-insta-n">–</b>
+          <span class="tile-sub" id="tile-insta-sub"></span>
+        </button>
+      </div>
+      <div class="today">
+        <article class="panel accent-event">
+          <header><h2>Heute</h2><button type="button" class="linkish" data-goto="events">Alle Termine →</button></header>
+          <div id="today-events"></div>
+        </article>
+        <article class="panel accent-todo">
+          <header><h2>Fällig</h2><button type="button" class="linkish" data-goto="todos">Alle Todos →</button></header>
+          <div id="today-todos"></div>
+        </article>
+      </div>
+    </section>
 
-      <article class="panel" id="panel-events">
-        <header><h2>Termine</h2></header>
-        <form id="event-form" class="add">
-          <input name="title" placeholder="Neuer Termin" required maxlength="300" aria-label="Titel">
-          <div class="row">
-            <input type="date" name="date" id="event-date" required aria-label="Datum">
-            <input type="time" name="time" id="event-time" aria-label="Beginn">
-            <input type="time" name="end" id="event-end" aria-label="Ende (optional)" title="Ende (optional)">
-          </div>
-          <div class="row">
-            <input name="location" placeholder="Ort (optional)" maxlength="300" aria-label="Ort">
-            <label class="check"><input type="checkbox" name="allday" id="event-allday"> ganztägig</label>
-          </div>
-          <div class="row">
+    <section id="tab-mails" hidden>
+      <header class="subhead"><h2>Mails zu beantworten</h2>
+        <button class="btn ghost small" id="mail-refresh" type="button" hidden>Neu laden</button></header>
+      <div id="mail-list" class="accounts-grid"></div>
+      <div id="mail-foot"></div>
+    </section>
+
+    <section id="tab-events" hidden>
+      <div class="split">
+        <article class="panel accent-event">
+          <header><h2>Neuer Termin</h2></header>
+          <form id="event-form" class="add">
+            <input name="title" placeholder="Was?" required maxlength="300" aria-label="Titel">
+            <div class="row">
+              <input type="date" name="date" id="event-date" required aria-label="Datum">
+              <input type="time" name="time" id="event-time" aria-label="Beginn">
+              <input type="time" name="end" id="event-end" aria-label="Ende (optional)" title="Ende (optional)">
+            </div>
+            <div class="row">
+              <input name="location" placeholder="Ort (optional)" maxlength="300" aria-label="Ort">
+              <label class="check"><input type="checkbox" name="allday" id="event-allday"> ganztägig</label>
+            </div>
             <select name="account" id="event-account" aria-label="Kalender" hidden></select>
             <button class="btn" type="submit">Eintragen</button>
-          </div>
-          <small class="muted" id="event-target">Neue Termine werden hier im Dashboard gespeichert.</small>
-          <p class="msg" id="event-error" role="alert"></p>
-        </form>
-        <div id="event-list"></div>
-      </article>
+            <small class="muted" id="event-target">Neue Termine werden hier im Dashboard gespeichert.</small>
+            <p class="msg" id="event-error" role="alert"></p>
+          </form>
+        </article>
+        <article class="panel">
+          <header><h2>Nächste 30 Tage</h2></header>
+          <div id="event-legend" class="legend"></div>
+          <div id="event-list"></div>
+        </article>
+      </div>
+    </section>
 
-      <article class="panel" id="panel-todos">
-        <header><h2>Todos <span class="count" id="todo-count"></span></h2></header>
-        <nav class="filters" id="todo-lists" aria-label="Listen"></nav>
-        <form id="todo-form" class="add">
-          <input name="title" placeholder="Neues Todo" required maxlength="500" aria-label="Todo">
-          <div class="row">
+    <section id="tab-todos" hidden>
+      <div class="split">
+        <article class="panel accent-todo">
+          <header><h2>Neues Todo</h2></header>
+          <form id="todo-form" class="add">
+            <input name="title" placeholder="Was ist zu tun?" required maxlength="500" aria-label="Todo">
             <input name="list" id="todo-list-input" list="list-names" placeholder="Liste (z. B. Einkauf)" maxlength="60" aria-label="Liste">
             <input type="date" name="due" aria-label="Fällig am (optional)" title="Fällig am (optional)">
-            <button class="btn" type="submit">+</button>
-          </div>
-          <datalist id="list-names"></datalist>
-          <p class="msg" id="todo-error" role="alert"></p>
-        </form>
-        <div id="todo-items"></div>
-      </article>
+            <button class="btn" type="submit">Hinzufügen</button>
+            <datalist id="list-names"></datalist>
+            <p class="msg" id="todo-error" role="alert"></p>
+          </form>
+        </article>
+        <article class="panel">
+          <nav class="filters" id="todo-lists" aria-label="Listen"></nav>
+          <div id="todo-items"></div>
+        </article>
+      </div>
     </section>
 
     <section id="tab-insta" hidden>
