@@ -27,7 +27,7 @@ const ALLOWED_ORIGINS = ['https://arianelen.art', 'https://www.arianelen.art'];
 const SCOPES = [
   'openid',
   'email',
-  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.modify', // lesen, als gelesen markieren, archivieren, Papierkorb
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.events',
 ].join(' ');
@@ -83,11 +83,12 @@ async function currentUser(req: Request): Promise<string> {
   return data.user.id;
 }
 
-type Account = { email: string; refresh_token: string };
+type Account = { email: string; refresh_token: string; scope?: string | null };
+const canModify = (a: Account) => (a.scope ?? '').includes('gmail.modify');
 
 async function accounts(userId: string): Promise<Account[]> {
   const { data, error } = await db.from('google_accounts')
-    .select('email, refresh_token').eq('user_id', userId).order('created_at');
+    .select('email, refresh_token, scope').eq('user_id', userId).order('created_at');
   if (error) throw new Error(error.message);
   return data ?? [];
 }
@@ -132,6 +133,48 @@ function senderName(from: string) {
 }
 
 // ---------- Mails ----------
+
+async function accountFor(userId: string, email: string) {
+  const acc = (await accounts(userId)).find((a) => a.email === email);
+  if (!acc) throw new HttpError(400, 'Unbekanntes Google-Konto.');
+  return acc;
+}
+
+const headerOf = (m: any, name: string) =>
+  (m.payload?.headers ?? []).find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+
+function decodePart(data?: string) {
+  if (!data) return '';
+  const bin = fromB64url(data);
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+
+function htmlToText(html: string) {
+  return decodeEntities(html
+    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6]|blockquote)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, txt) => {
+      const t = txt.replace(/<[^>]+>/g, '').trim();
+      return t && t !== href ? `${t} (${href})` : href;
+    })
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' '))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Bevorzugt den Klartext-Teil einer Mail, sonst HTML als Text. Niemals HTML an den Browser geben.
+function bodyText(payload: any): string {
+  const parts: any[] = [];
+  const walk = (p: any) => { if (!p) return; parts.push(p); (p.parts ?? []).forEach(walk); };
+  walk(payload);
+  const plain = parts.find((p) => p.mimeType === 'text/plain' && p.body?.data);
+  if (plain) return decodePart(plain.body.data).replace(/\r\n/g, '\n').trim();
+  const html = parts.find((p) => p.mimeType === 'text/html' && p.body?.data);
+  if (html) return htmlToText(decodePart(html.body.data));
+  return '';
+}
 
 const MAIL_QUERY = 'in:inbox newer_than:30d -category:promotions -category:social -category:updates -category:forums';
 const AUTOMATED = /(no-?reply|do-?not-?reply|mailer-daemon|notifications?@|newsletter)/i;
@@ -201,7 +244,7 @@ async function handle(userId: string, body: any) {
   switch (body.action) {
     case 'status': {
       if (!configured()) return { configured: false, accounts: [] };
-      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email })) };
+      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email, can_modify: canModify(a) })) };
     }
     case 'auth-url': {
       if (!configured()) throw new HttpError(503, 'Google ist noch nicht eingerichtet.');
@@ -248,6 +291,37 @@ async function handle(userId: string, body: any) {
         body: JSON.stringify({ summary: title, location: body.location || undefined, start, end }),
       });
       return { event: mapEvent(created, acc.email, acc.email) };
+    }
+    case 'mail-get': {
+      const acc = await accountFor(userId, body.account);
+      const t = await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(body.id)}?format=full`);
+      const messages = (t.messages ?? []).slice(-10).map((m: any) => ({
+        from: headerOf(m, 'From'),
+        to: headerOf(m, 'To'),
+        date: new Date(Number(m.internalDate)).toISOString(),
+        subject: headerOf(m, 'Subject'),
+        body: bodyText(m.payload).slice(0, 50_000),
+        mine: (m.labelIds ?? []).includes('SENT'),
+      }));
+      // Wie in Gmail: Öffnen markiert die Unterhaltung als gelesen
+      if (canModify(acc) && (t.messages ?? []).some((m: any) => (m.labelIds ?? []).includes('UNREAD'))) {
+        await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(body.id)}/modify`,
+          { method: 'POST', body: JSON.stringify({ removeLabelIds: ['UNREAD'] }) }).catch(() => {});
+      }
+      return { messages, can_modify: canModify(acc) };
+    }
+    case 'mail-trash':
+    case 'mail-archive': {
+      const acc = await accountFor(userId, body.account);
+      if (!canModify(acc)) throw new HttpError(403, `Bitte ${acc.email} neu verbinden, damit das Dashboard Mails verwalten darf.`);
+      const id = encodeURIComponent(body.id);
+      if (body.action === 'mail-trash') {
+        await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${id}/trash`, { method: 'POST' });
+      } else {
+        await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${id}/modify`,
+          { method: 'POST', body: JSON.stringify({ removeLabelIds: ['INBOX'] }) });
+      }
+      return { ok: true };
     }
     case 'disconnect': {
       const acc = (await accounts(userId)).find((a) => a.email === body.email);
