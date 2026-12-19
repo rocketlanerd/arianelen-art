@@ -15,3 +15,11 @@ Kein Build-Schritt: Änderungen an den Dateien sind nach dem Push auf `main` nac
 **Nach Änderungen an CSS/JS** die Versionsnummer `?v=…` in den HTML-Dateien und in den `import`-Zeilen von `assets/dashboard.js` und `assets/planner.js` erhöhen. Sonst zeigen Browser noch die alten Dateien aus dem Zwischenspeicher.
 
 **Push-Benachrichtigungen:** `dashboard/sw.js` (Service Worker) und `dashboard/manifest.webmanifest` machen das Dashboard installierbar. Ein Cron-Job in Supabase (`mail-push-check`, alle 2 Minuten) ruft die Edge Function `google` auf, die neue Mails sucht und per Web-Push meldet. Abos liegen in `push_subscriptions`, die Schlüssel in `push_config` (nur service_role).
+
+## Outlook.com
+
+Die Edge Function `outlook` (Microsoft Graph) spiegelt `google`: Mails, Kalender, Lesen/Löschen/Archivieren und Push.
+Secrets: `MS_CLIENT_ID`, `MS_CLIENT_SECRET` (App-Registrierung in Azure, „Persönliche Microsoft-Konten“,
+Weiterleitungs-URI `https://oudnmnuxlxjotzyrbwmi.supabase.co/functions/v1/outlook/callback`).
+Refresh-Tokens liegen in `public.microsoft_accounts` (nur service_role). Cron-Job `mail-push-check-outlook` alle 2 Minuten.
+Das Client-Secret läuft nach spätestens 24 Monaten ab und muss dann in Azure erneuert werden.

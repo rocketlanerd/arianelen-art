@@ -1,12 +1,16 @@
-// Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261219g';
+// Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
+import { $, el, isoDay } from './util.js?v=20261219h';
 
 let sb = null;
 let todos = [];
 let events = [];
 let gEvents = [];
 let mails = [];
-let google = { accounts: [], configured: true, error: null, loading: false };
+// Konten aller Anbieter; jedes Konto/jede Mail/jeder Termin trägt provider = 'google' | 'outlook'
+const PROVIDERS = ['google', 'outlook'];
+const PROVIDER_NAME = { google: 'Google', outlook: 'Outlook' };
+const emptyState = () => ({ accounts: [], configured: { google: true, outlook: false }, error: null, loading: false });
+let google = emptyState();
 let todoList = 'Alle';
 let refreshTimer = null;
 
@@ -20,8 +24,9 @@ const ACCOUNT_COLORS = 6; // acc-0 … acc-5 in style.css
 // replaceChildren würde null als Text "null" einfügen
 const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const accClass = (email) => {
-  const i = google.accounts.findIndex((a) => a.email === email);
+const accKey = (provider, email) => (provider || 'google') + '|' + email;
+const accClass = (email, provider) => {
+  const i = google.accounts.findIndex((a) => a.email === email && (!provider || a.provider === provider));
   return i < 0 ? 'acc-local' : 'acc-' + (i % ACCOUNT_COLORS);
 };
 
@@ -40,8 +45,8 @@ function relDate(s) {
   return d.toLocaleDateString('de-CH', { day: 'numeric', month: 'short' });
 }
 
-async function google_(action, payload = {}) {
-  const { data, error } = await sb.functions.invoke('google', { body: { action, ...payload } });
+async function call(provider, action, payload = {}) {
+  const { data, error } = await sb.functions.invoke(provider, { body: { action, ...payload } });
   if (error) {
     let msg = error.message;
     try { const j = await error.context.json(); msg = j.error || msg; } catch { /* keine JSON-Antwort */ }
@@ -49,6 +54,7 @@ async function google_(action, payload = {}) {
   }
   return data;
 }
+const google_ = (action, payload) => call('google', action, payload);
 
 // ---------- Laden ----------
 
@@ -70,10 +76,11 @@ export function initPlanner(client) {
 
 export async function loadPlanner() {
   const params = new URLSearchParams(location.search);
-  if (params.has('google')) {
-    const status = params.get('google');
+  for (const p of PROVIDERS) {
+    if (!params.has(p)) continue;
+    const status = params.get(p);
     history.replaceState(null, '', location.pathname + location.hash);
-    if (status !== 'ok') google.error = 'Die Verbindung mit Google hat nicht geklappt (' + status + ').';
+    if (status !== 'ok') google.error = `Die Verbindung mit ${PROVIDER_NAME[p]} hat nicht geklappt (${status}).`;
   }
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
@@ -86,7 +93,7 @@ export function clearPlanner() {
   clearInterval(refreshTimer);
   todos = []; events = []; gEvents = []; mails = [];
   knownMailIds = null;
-  google = { accounts: [], configured: true, error: null, loading: false };
+  google = emptyState();
 }
 
 async function loadTodos() {
@@ -111,25 +118,39 @@ async function loadGoogle() {
   if (!sb) return;
   google.loading = true;
   renderMails();
-  try {
-    const status = await google_('status');
-    google = { ...google, ...status };
-    if (connected()) {
-      const from = startOfToday();
-      const to = new Date(from.getTime() + RANGE_DAYS * DAY_MS);
+  const from = startOfToday();
+  const to = new Date(from.getTime() + RANGE_DAYS * DAY_MS);
+  const errs = google.error && !connected() ? [google.error] : [];
+  const results = await Promise.all(PROVIDERS.map(async (p) => {
+    try {
+      const status = await call(p, 'status');
+      const accounts = status.accounts.map((a) => ({ ...a, provider: p }));
+      if (!accounts.length) return { p, configured: status.configured, accounts, mails: [], events: [] };
       const [m, c] = await Promise.all([
-        google_('mails'),
-        google_('events', { from: from.toISOString(), to: to.toISOString() }),
+        call(p, 'mails'),
+        call(p, 'events', { from: from.toISOString(), to: to.toISOString() }),
       ]);
-      mails = m.mails || [];
-      notifyNewMails(mails);
-      gEvents = c.events || [];
-      const errs = [...(m.errors || []), ...(c.errors || [])];
-      google.error = errs.length ? errs.join(' ') : null;
+      errs.push(...(m.errors || []), ...(c.errors || []));
+      return {
+        p, configured: status.configured, accounts,
+        mails: (m.mails || []).map((x) => ({ ...x, provider: p })),
+        events: (c.events || []).map((x) => ({ ...x, provider: p })),
+      };
+    } catch (e) {
+      // Bei einem Fehler die bisherigen Daten dieses Anbieters behalten
+      if (p === 'google' || google.accounts.some((a) => a.provider === p)) errs.push(e.message);
+      return {
+        p, configured: google.configured[p], accounts: google.accounts.filter((a) => a.provider === p),
+        mails: mails.filter((x) => x.provider === p), events: gEvents.filter((x) => x.provider === p),
+      };
     }
-  } catch (e) {
-    google.error = e.message;
-  }
+  }));
+  google.configured = Object.fromEntries(results.map((r) => [r.p, r.configured]));
+  google.accounts = results.flatMap((r) => r.accounts);
+  mails = results.flatMap((r) => r.mails).sort((a, b) => b.date.localeCompare(a.date));
+  gEvents = results.flatMap((r) => r.events);
+  notifyNewMails(mails);
+  google.error = errs.length ? errs.join(' ') : null;
   google.loading = false;
   renderMails();
   renderEvents();
@@ -155,12 +176,14 @@ function allEvents() {
     const key = [e.title.trim().toLowerCase(), e.start.getTime(), e.all_day ? 'd' : 't'].join('|');
     const seen = byKey.get(key);
     if (seen) {
-      if (e.account && !seen.accounts.includes(e.account)) seen.accounts.push(e.account);
+      if (e.account && !seen.accounts.some((a) => a.email === e.account && a.provider === e.provider)) {
+        seen.accounts.push({ email: e.account, provider: e.provider });
+      }
       if (!seen.location && e.location) seen.location = e.location;
       if (seen.source === 'google' && e.source === 'local') seen.localId = e.id;
       continue;
     }
-    const item = { ...e, accounts: e.account ? [e.account] : [] };
+    const item = { ...e, accounts: e.account ? [{ email: e.account, provider: e.provider }] : [] };
     byKey.set(key, item);
     out.push(item);
   }
@@ -169,8 +192,8 @@ function allEvents() {
 
 function renderOverview() {
   // Mails
-  if (!google.configured || !connected()) {
-    setTile('mail', '–', 'Google noch nicht verbunden');
+  if (!connected()) {
+    setTile('mail', '–', 'Noch kein Konto verbunden');
   } else {
     const unread = mails.filter((m) => m.unread).length;
     setTile('mail', unread, plural(mails.length, 'Mail wartet auf Antwort', 'Mails warten auf Antwort'));
@@ -217,13 +240,15 @@ export function setInstaStats(posts) {
 
 // ---------- Mails (nach Konto) ----------
 
-function connectButton(label) {
+function connectButton(provider, label) {
+  const name = PROVIDER_NAME[provider];
+  const has = google.accounts.some((a) => a.provider === provider);
   const btn = el('button', { class: connected() ? 'btn ghost small' : 'btn', type: 'button' },
-    label || (connected() ? '+ Weiteres Konto verbinden' : 'Mit Google verbinden'));
+    label || (has ? `+ Weiteres ${name}-Konto` : connected() ? `+ ${name}-Konto verbinden` : `Mit ${name} verbinden`));
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      const { url } = await google_('auth-url');
+      const { url } = await call(provider, 'auth-url');
       location.href = url;
     } catch (e) {
       btn.disabled = false;
@@ -233,6 +258,8 @@ function connectButton(label) {
   });
   return btn;
 }
+
+const connectButtons = () => PROVIDERS.filter((p) => google.configured[p]).map((p) => connectButton(p));
 
 function mailItem(m) {
   return el('li', { class: 'mail' + (m.unread ? ' unread' : '') },
@@ -252,42 +279,43 @@ function renderMails() {
   renderAccountSelect();
   renderOverview();
 
-  if (!google.configured) {
-    fill(box, el('p', { class: 'muted' }, 'Gmail ist noch nicht eingerichtet.'));
+  if (!PROVIDERS.some((p) => google.configured[p])) {
+    fill(box, el('p', { class: 'muted' }, 'Mail ist noch nicht eingerichtet.'));
     fill($('mail-foot'));
     return;
   }
   if (!connected()) {
     fill(box, el('article', { class: 'panel accent-mail' },
       el('p', { class: 'muted' }, google.loading ? 'Lade …'
-        : 'Verbinde dein Google-Konto, um unbeantwortete Mails und deine Kalendertermine hier zu sehen.'),
-      !google.loading && connectButton()));
+        : 'Verbinde ein Mail-Konto, um unbeantwortete Mails und deine Kalendertermine hier zu sehen.'),
+      !google.loading && el('div', { class: 'row' }, connectButtons())));
     fill($('mail-foot'), google.error && el('p', { class: 'error' }, google.error));
     return;
   }
 
   fill(box, google.accounts.map((a) => {
-    const list = mails.filter((m) => m.account === a.email);
+    const list = mails.filter((m) => m.account === a.email && m.provider === a.provider);
     const unread = list.filter((m) => m.unread).length;
-    return el('article', { class: 'panel account ' + accClass(a.email) },
+    return el('article', { class: 'panel account ' + accClass(a.email, a.provider) },
       el('header', {},
-        el('h2', {}, el('span', { class: 'dot' }), el('span', { class: 'addr' }, a.email)),
+        el('h2', {}, el('span', { class: 'dot' }), el('span', { class: 'addr' }, a.email),
+          a.provider === 'outlook' && el('small', { class: 'prov' }, 'Outlook')),
         el('span', { class: 'count' }, list.length)),
       unread ? el('small', { class: 'muted' }, plural(unread, 'ungelesen', 'ungelesen')) : null,
       a.can_modify === false && el('div', { class: 'notice' },
         el('span', {}, 'Neu verbinden, um Mails hier zu löschen und zu archivieren.'),
-        connectButton('Neu verbinden')),
+        connectButton(a.provider, 'Neu verbinden')),
       list.length ? el('ul', { class: 'list' }, list.map(mailItem))
         : el('p', { class: 'muted' }, google.loading ? 'Lade …' : 'Alles beantwortet. 🎉'),
       el('button', {
-        class: 'linkish quiet', type: 'button', onclick: () => disconnectGoogle(a.email),
+        class: 'linkish quiet', type: 'button', onclick: () => disconnectAccount(a),
       }, 'Konto trennen'),
     );
   }));
   fill($('mail-foot'),
     google.error && el('p', { class: 'error' }, google.error),
-    el('div', { class: 'foot' }, notifyBox(), connectButton(),
-      el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung und no-reply-Absender sind ausgeblendet.')),
+    el('div', { class: 'foot' }, notifyBox(), el('div', { class: 'row' }, connectButtons()),
+      el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung, Newsletter und no-reply-Absender sind ausgeblendet.')),
   );
 }
 
@@ -397,18 +425,19 @@ let openThread = null;
 async function openMail(m) {
   openThread = m;
   const dlg = $('mail-dialog');
-  dlg.className = accClass(m.account);
+  dlg.className = accClass(m.account, m.provider);
   $('mail-dialog-account').textContent = m.account;
   $('mail-dialog-title').textContent = m.subject || '(ohne Betreff)';
   $('mail-dialog-open').href = m.link;
+  $('mail-dialog-open').textContent = m.provider === 'outlook' ? 'In Outlook antworten' : 'In Gmail antworten';
   $('mail-dialog-msg').textContent = '';
-  const acc = google.accounts.find((a) => a.email === m.account);
+  const acc = google.accounts.find((a) => a.email === m.account && a.provider === m.provider);
   $('mail-dialog-trash').disabled = $('mail-dialog-archive').disabled = acc?.can_modify === false;
   $('mail-dialog-trash').title = $('mail-dialog-archive').title = acc?.can_modify === false ? 'Erst das Konto neu verbinden' : '';
   fill($('mail-dialog-body'), el('p', { class: 'muted' }, 'Lade …'));
   if (!dlg.open) dlg.showModal();
   try {
-    const { messages } = await google_('mail-get', { account: m.account, id: m.id });
+    const { messages } = await call(m.provider, 'mail-get', { account: m.account, id: m.id });
     if (openThread !== m) return;
     fill($('mail-dialog-body'), messages.map((msg, i) => el('article', { class: 'msg-item' + (msg.mine ? ' mine' : '') },
       el('div', { class: 'row' },
@@ -430,7 +459,7 @@ async function mailAction(action) {
   const btns = [$('mail-dialog-trash'), $('mail-dialog-archive')];
   btns.forEach((b) => { b.disabled = true; });
   try {
-    await google_(action, { account: m.account, id: m.id });
+    await call(m.provider, action, { account: m.account, id: m.id });
     mails = mails.filter((x) => x !== m);
     $('mail-dialog').close();
     renderMails();
@@ -441,8 +470,9 @@ async function mailAction(action) {
   }
 }
 
-async function disconnectGoogle(email) {
-  try { await google_('disconnect', { email }); } catch { /* Status wird neu geladen */ }
+async function disconnectAccount(a) {
+  if (!confirm(`${a.email} vom Dashboard trennen?`)) return;
+  try { await call(a.provider, 'disconnect', { email: a.email }); } catch { /* Status wird neu geladen */ }
   await loadGoogle();
 }
 
@@ -450,7 +480,7 @@ function renderAccountSelect() {
   const sel = $('event-account');
   const prev = sel.value;
   fill(sel,
-    ...google.accounts.map((a) => el('option', { value: a.email }, 'Google: ' + a.email)),
+    ...google.accounts.map((a) => el('option', { value: accKey(a.provider, a.email) }, `${PROVIDER_NAME[a.provider]}: ${a.email}`)),
     el('option', { value: '' }, 'Nur hier im Dashboard'),
   );
   if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
@@ -473,7 +503,7 @@ function renderEvents() {
   }
   fill($('event-list'), out.length ? out : el('p', { class: 'muted' }, `Keine Termine in den nächsten ${RANGE_DAYS} Tagen.`));
   fill($('event-legend'), connected() && [
-    ...google.accounts.map((a) => el('span', { class: accClass(a.email) }, el('span', { class: 'dot' }), a.email)),
+    ...google.accounts.map((a) => el('span', { class: accClass(a.email, a.provider) }, el('span', { class: 'dot' }), a.email)),
     events.length ? el('span', { class: 'acc-local' }, el('span', { class: 'dot' }), 'Dashboard') : null,
   ]);
   $('event-target').hidden = connected();
@@ -497,11 +527,11 @@ function eventItem(e) {
   const title = e.link ? el('a', { href: e.link, target: '_blank', rel: 'noopener' }, e.title) : e.title;
   const sub = [e.location, e.calendar && e.calendar !== e.account ? e.calendar : null].filter(Boolean).join(' · ');
   const extra = (e.accounts || []).slice(1);
-  return el('li', { class: 'event ' + (e.source === 'local' ? 'acc-local' : accClass(e.account)) },
+  return el('li', { class: 'event ' + (e.source === 'local' ? 'acc-local' : accClass(e.account, e.provider)) },
     el('span', { class: 'bar' }),
     el('span', { class: 'when' }, when),
     el('div', { class: 'what' }, el('b', {}, title,
-      extra.map((a) => el('span', { class: 'dot mini ' + accClass(a), title: 'auch in ' + a }))), sub && el('small', {}, sub)),
+      extra.map((a) => el('span', { class: 'dot mini ' + accClass(a.email, a.provider), title: 'auch in ' + a.email }))), sub && el('small', {}, sub)),
     del,
   );
 }
@@ -529,12 +559,13 @@ async function addEvent(ev) {
   btn.disabled = true;
   $('event-error').textContent = '';
   try {
-    const account = connected() ? f.account.value : '';
-    if (account) {
-      const { event } = await google_('create-event', {
+    const target = connected() ? f.account.value : '';
+    if (target) {
+      const [provider, account] = [target.slice(0, target.indexOf('|')), target.slice(target.indexOf('|') + 1)];
+      const { event } = await call(provider, 'create-event', {
         ...item, account, date, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      gEvents.push(event);
+      gEvents.push({ ...event, provider });
     } else {
       const { data, error } = await sb.from('events').insert(item).select().single();
       if (error) throw error;
