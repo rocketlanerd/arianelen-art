@@ -1,2 +1,5 @@
 [functions.google]
 verify_jwt = false
+
+[functions.outlook]
+verify_jwt = false
