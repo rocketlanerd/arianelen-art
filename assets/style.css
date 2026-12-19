@@ -312,3 +312,9 @@ dialog#mail-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .notify.on { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
 .notify .row { display: flex; gap: 0.75rem; align-items: center; }
 .notify span { font-size: 0.88rem; }
+
+/* Konten untereinander, lange Absender/Betreffe sauber abschneiden */
+.accounts-grid { grid-template-columns: 1fr; max-width: 900px; }
+.mail .row b { min-width: 0; flex: 1; }
+.mail time { flex: none; }
+.mail a > * { min-width: 0; }
