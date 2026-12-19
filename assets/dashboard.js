@@ -126,6 +126,86 @@ function render() {
   $('empty').hidden = visible.length > 0;
 }
 
+// ---------- Reiter ----------
+let love42Loaded = false;
+function selectTab(name) {
+  document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+  $('tab-insta').hidden = name !== 'insta';
+  $('tab-love42').hidden = name !== 'love42';
+  if (name === 'love42' && !love42Loaded) loadLove42();
+}
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => selectTab(t.dataset.tab)));
+
+// ---------- Love42 ----------
+let tasks = [];
+const KIND = { pflicht: null, empfohlen: 'empfohlen', optional: 'optional' };
+
+async function loadLove42() {
+  const { data, error } = await supabase
+    .from('love42_tasks')
+    .select('id, phase, phase_name, sort, title, kind, done')
+    .order('phase')
+    .order('sort');
+  if (error) {
+    $('l42-empty').textContent = 'Der Fortschritt konnte nicht geladen werden: ' + error.message;
+    $('l42-empty').hidden = false;
+    return;
+  }
+  love42Loaded = true;
+  tasks = data;
+  renderLove42();
+}
+
+function renderLove42() {
+  const required = tasks.filter((t) => t.kind === 'pflicht');
+  const doneReq = required.filter((t) => t.done).length;
+  const pct = required.length ? Math.round((doneReq / required.length) * 100) : 0;
+  $('l42-percent').textContent = pct + ' %';
+  $('l42-count').textContent = `${doneReq} von ${required.length} Pflichtschritten erledigt`;
+  $('l42-bar').style.width = pct + '%';
+  document.querySelector('#tab-love42 .progress').setAttribute('aria-valuenow', String(pct));
+
+  const phases = [...new Set(tasks.map((t) => t.phase))];
+  $('l42-phases').replaceChildren(...phases.map((ph) => {
+    const items = tasks.filter((t) => t.phase === ph);
+    const done = items.filter((t) => t.done).length;
+    return el('section', { class: 'phase' },
+      el('h2', {}, `Phase ${ph}: ${items[0].phase_name}`, el('span', {}, `${done}/${items.length}`)),
+      ...items.map(taskRow),
+    );
+  }));
+  $('l42-empty').hidden = tasks.length > 0;
+  $('l42-empty').textContent = 'Noch keine Schritte vorhanden.';
+}
+
+function taskRow(t) {
+  const box = el('input', { type: 'checkbox' });
+  box.checked = t.done;
+  box.addEventListener('change', () => toggleTask(t, box));
+  return el('label', { class: 'task' + (t.done ? ' done' : '') },
+    box,
+    el('span', { class: 't' }, t.title),
+    KIND[t.kind] && el('span', { class: 'kind' }, KIND[t.kind]),
+  );
+}
+
+async function toggleTask(t, box) {
+  const done = box.checked;
+  box.disabled = true;
+  const { error } = await supabase
+    .from('love42_tasks')
+    .update({ done, done_at: done ? new Date().toISOString() : null })
+    .eq('id', t.id);
+  box.disabled = false;
+  if (error) {
+    box.checked = !done;
+    alert('Speichern fehlgeschlagen: ' + error.message);
+    return;
+  }
+  t.done = done;
+  renderLove42();
+}
+
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
@@ -148,6 +228,9 @@ $('login-form').addEventListener('submit', async (e) => {
 $('logout').addEventListener('click', async () => {
   await supabase.auth.signOut();
   posts = [];
+  tasks = [];
+  love42Loaded = false;
+  selectTab('insta');
   showLogin();
 });
 
