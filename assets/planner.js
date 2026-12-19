@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261219f';
+import { $, el, isoDay } from './util.js?v=20261219g';
 
 let sb = null;
 let todos = [];
@@ -143,11 +143,28 @@ function setTile(kind, n, sub) {
 }
 
 function allEvents() {
-  return [
+  const list = [
     ...gEvents.map((e) => ({ ...e, source: 'google' })),
     ...events.map((e) => ({ ...e, source: 'local' })),
   ].map((e) => ({ ...e, start: e.starts_at.length === 10 ? new Date(e.starts_at + 'T00:00') : new Date(e.starts_at) }))
     .sort((a, b) => a.start - b.start);
+  // Gleiche Termine (z. B. geteilte Kalender in mehreren Konten) nur einmal zeigen
+  const byKey = new Map();
+  const out = [];
+  for (const e of list) {
+    const key = [e.title.trim().toLowerCase(), e.start.getTime(), e.all_day ? 'd' : 't'].join('|');
+    const seen = byKey.get(key);
+    if (seen) {
+      if (e.account && !seen.accounts.includes(e.account)) seen.accounts.push(e.account);
+      if (!seen.location && e.location) seen.location = e.location;
+      if (seen.source === 'google' && e.source === 'local') seen.localId = e.id;
+      continue;
+    }
+    const item = { ...e, accounts: e.account ? [e.account] : [] };
+    byKey.set(key, item);
+    out.push(item);
+  }
+  return out;
 }
 
 function renderOverview() {
@@ -479,10 +496,12 @@ function eventItem(e) {
   }, '×');
   const title = e.link ? el('a', { href: e.link, target: '_blank', rel: 'noopener' }, e.title) : e.title;
   const sub = [e.location, e.calendar && e.calendar !== e.account ? e.calendar : null].filter(Boolean).join(' · ');
+  const extra = (e.accounts || []).slice(1);
   return el('li', { class: 'event ' + (e.source === 'local' ? 'acc-local' : accClass(e.account)) },
     el('span', { class: 'bar' }),
     el('span', { class: 'when' }, when),
-    el('div', { class: 'what' }, el('b', {}, title), sub && el('small', {}, sub)),
+    el('div', { class: 'what' }, el('b', {}, title,
+      extra.map((a) => el('span', { class: 'dot mini ' + accClass(a), title: 'auch in ' + a }))), sub && el('small', {}, sub)),
     del,
   );
 }

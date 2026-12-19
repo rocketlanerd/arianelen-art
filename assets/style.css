@@ -318,3 +318,4 @@ dialog#mail-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .mail .row b { min-width: 0; flex: 1; }
 .mail time { flex: none; }
 .mail a > * { min-width: 0; }
+.dot.mini { width: 0.45rem; height: 0.45rem; margin-left: 0.35rem; vertical-align: middle; }
