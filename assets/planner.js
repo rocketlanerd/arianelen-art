@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261219d';
+import { $, el, isoDay } from './util.js?v=20261219e';
 
 let sb = null;
 let todos = [];
@@ -65,6 +65,7 @@ export function initPlanner(client) {
   $('mail-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('mail-dialog-trash').addEventListener('click', () => mailAction('mail-trash'));
   $('mail-dialog-archive').addEventListener('click', () => mailAction('mail-archive'));
+  initPush();
 }
 
 export async function loadPlanner() {
@@ -268,18 +269,64 @@ function renderMails() {
   }));
   fill($('mail-foot'),
     google.error && el('p', { class: 'error' }, google.error),
-    el('div', { class: 'foot' }, notifyButton(), connectButton(),
+    el('div', { class: 'foot' }, notifyBox(), connectButton(),
       el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung und no-reply-Absender sind ausgeblendet.')),
   );
 }
 
 // ---------- Benachrichtigungen ----------
+// Bevorzugt Web-Push (kommt auch bei geschlossenem Dashboard, z. B. aufs Handy).
+// Ohne Push-Unterstützung: Benachrichtigung nur solange der Tab offen ist.
 
 const canNotify = () => 'Notification' in window;
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && canNotify();
+let pushSub = null;
+
+async function swRegistration() {
+  return navigator.serviceWorker.register('sw.js', { scope: './' });
+}
+
+async function initPush() {
+  if (!canPush()) return;
+  try {
+    const reg = await swRegistration();
+    pushSub = await reg.pushManager.getSubscription();
+  } catch { pushSub = null; }
+  renderMails();
+}
+
+function b64ToBytes(b64) {
+  const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+
+async function enablePush() {
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Benachrichtigungen sind im Browser blockiert. Erlaube sie in den Website-Einstellungen.');
+  const reg = await swRegistration();
+  await navigator.serviceWorker.ready;
+  const { key } = await google_('push-key');
+  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+  const j = sub.toJSON();
+  const { error } = await sb.from('push_subscriptions').insert({
+    endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 200),
+  });
+  if (error && error.code !== '23505') throw new Error(error.message);
+  pushSub = sub;
+}
+
+async function disablePush() {
+  if (!pushSub) return;
+  const endpoint = pushSub.endpoint;
+  await pushSub.unsubscribe().catch(() => {});
+  await sb.from('push_subscriptions').delete().eq('endpoint', endpoint);
+  pushSub = null;
+}
 
 function notifyNewMails(list) {
   const ids = new Set(list.map((m) => m.id));
-  if (knownMailIds && canNotify() && Notification.permission === 'granted') {
+  // Mit Push kommt die Meldung schon vom Server, sonst doppelt
+  if (knownMailIds && !pushSub && canNotify() && Notification.permission === 'granted') {
     const fresh = list.filter((m) => m.unread && !knownMailIds.has(m.id));
     if (fresh.length === 1) {
       const m = fresh[0];
@@ -293,14 +340,37 @@ function notifyNewMails(list) {
   knownMailIds = ids;
 }
 
-function notifyButton() {
-  if (!canNotify() || Notification.permission !== 'default') return null;
-  const btn = el('button', { class: 'btn ghost small', type: 'button' }, '🔔 Benachrichtigungen bei neuen Mails');
-  btn.addEventListener('click', async () => {
-    await Notification.requestPermission();
-    renderMails();
-  });
-  return btn;
+function notifyBox() {
+  if (!canNotify()) return null;
+  const msg = el('small', { class: 'error' });
+  const run = (btn, fn) => async () => {
+    btn.disabled = true; msg.textContent = '';
+    try { await fn(); renderMails(); } catch (e) { msg.textContent = e.message; btn.disabled = false; }
+  };
+  if (pushSub) {
+    const test = el('button', { class: 'btn ghost small', type: 'button' }, 'Test senden');
+    test.addEventListener('click', run(test, async () => {
+      const { sent } = await google_('push-test');
+      if (!sent) throw new Error('Es ist kein aktives Gerät gespeichert. Bitte aus- und wieder einschalten.');
+    }));
+    const off = el('button', { class: 'linkish quiet', type: 'button' }, 'ausschalten');
+    off.addEventListener('click', run(off, disablePush));
+    return el('div', { class: 'notify on' },
+      el('span', {}, '🔔 Benachrichtigungen auf diesem Gerät sind aktiv. Neue Mails werden alle 2 Minuten geprüft.'),
+      el('div', { class: 'row' }, test, off), msg);
+  }
+  if (canPush()) {
+    const btn = el('button', { class: 'btn small', type: 'button' }, '🔔 Benachrichtigungen auf diesem Gerät einschalten');
+    btn.addEventListener('click', run(btn, enablePush));
+    return el('div', { class: 'notify' }, btn,
+      el('small', { class: 'muted' }, 'Funktioniert auch, wenn das Dashboard geschlossen ist. Am Handy: zuerst im Browser-Menü „Zum Startbildschirm hinzufügen“.'), msg);
+  }
+  if (Notification.permission === 'default') {
+    const btn = el('button', { class: 'btn ghost small', type: 'button' }, '🔔 Benachrichtigungen bei neuen Mails');
+    btn.addEventListener('click', run(btn, () => Notification.requestPermission()));
+    return btn;
+  }
+  return null;
 }
 
 // ---------- Mail-Ansicht ----------
