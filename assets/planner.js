@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261219c';
+import { $, el, isoDay } from './util.js?v=20261219d';
 
 let sb = null;
 let todos = [];
@@ -13,7 +13,8 @@ let refreshTimer = null;
 const connected = () => google.accounts.length > 0;
 const DAY_MS = 86400000;
 const RANGE_DAYS = 30;
-const REFRESH_MS = 5 * 60_000;
+const REFRESH_MS = 60_000; // jede Minute nach neuen Mails schauen
+let knownMailIds = null; // für Benachrichtigungen bei neuen Mails
 const ACCOUNT_COLORS = 6; // acc-0 … acc-5 in style.css
 
 // replaceChildren würde null als Text "null" einfügen
@@ -75,7 +76,7 @@ export async function loadPlanner() {
   }
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && connected()) loadGoogle();
+    if (connected()) loadGoogle();
   }, REFRESH_MS);
   await Promise.all([loadTodos(), loadEvents(), loadGoogle()]);
 }
@@ -83,6 +84,7 @@ export async function loadPlanner() {
 export function clearPlanner() {
   clearInterval(refreshTimer);
   todos = []; events = []; gEvents = []; mails = [];
+  knownMailIds = null;
   google = { accounts: [], configured: true, error: null, loading: false };
 }
 
@@ -119,6 +121,7 @@ async function loadGoogle() {
         google_('events', { from: from.toISOString(), to: to.toISOString() }),
       ]);
       mails = m.mails || [];
+      notifyNewMails(mails);
       gEvents = c.events || [];
       const errs = [...(m.errors || []), ...(c.errors || [])];
       google.error = errs.length ? errs.join(' ') : null;
@@ -265,9 +268,39 @@ function renderMails() {
   }));
   fill($('mail-foot'),
     google.error && el('p', { class: 'error' }, google.error),
-    el('div', { class: 'foot' }, connectButton(),
+    el('div', { class: 'foot' }, notifyButton(), connectButton(),
       el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung und no-reply-Absender sind ausgeblendet.')),
   );
+}
+
+// ---------- Benachrichtigungen ----------
+
+const canNotify = () => 'Notification' in window;
+
+function notifyNewMails(list) {
+  const ids = new Set(list.map((m) => m.id));
+  if (knownMailIds && canNotify() && Notification.permission === 'granted') {
+    const fresh = list.filter((m) => m.unread && !knownMailIds.has(m.id));
+    if (fresh.length === 1) {
+      const m = fresh[0];
+      const n = new Notification(m.from, { body: `${m.subject || '(ohne Betreff)'}\n${m.snippet}`, tag: 'mail-' + m.id });
+      n.onclick = () => { window.focus(); location.hash = 'mails'; openMail(m); n.close(); };
+    } else if (fresh.length > 1) {
+      const n = new Notification(`${fresh.length} neue Mails`, { body: fresh.map((m) => m.from).join(', '), tag: 'mails' });
+      n.onclick = () => { window.focus(); location.hash = 'mails'; n.close(); };
+    }
+  }
+  knownMailIds = ids;
+}
+
+function notifyButton() {
+  if (!canNotify() || Notification.permission !== 'default') return null;
+  const btn = el('button', { class: 'btn ghost small', type: 'button' }, '🔔 Benachrichtigungen bei neuen Mails');
+  btn.addEventListener('click', async () => {
+    await Notification.requestPermission();
+    renderMails();
+  });
+  return btn;
 }
 
 // ---------- Mail-Ansicht ----------
