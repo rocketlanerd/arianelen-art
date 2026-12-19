@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail, nach Konto), Termine (Google Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261219b';
+import { $, el, isoDay } from './util.js?v=20261219c';
 
 let sb = null;
 let todos = [];
@@ -60,6 +60,10 @@ export function initPlanner(client) {
   });
   $('event-date').value = isoDay(new Date());
   $('mail-refresh').addEventListener('click', () => loadGoogle());
+  $('mail-dialog-close').addEventListener('click', () => $('mail-dialog').close());
+  $('mail-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  $('mail-dialog-trash').addEventListener('click', () => mailAction('mail-trash'));
+  $('mail-dialog-archive').addEventListener('click', () => mailAction('mail-archive'));
 }
 
 export async function loadPlanner() {
@@ -192,9 +196,9 @@ export function setInstaStats(posts) {
 
 // ---------- Mails (nach Konto) ----------
 
-function connectButton() {
+function connectButton(label) {
   const btn = el('button', { class: connected() ? 'btn ghost small' : 'btn', type: 'button' },
-    connected() ? '+ Weiteres Konto verbinden' : 'Mit Google verbinden');
+    label || (connected() ? '+ Weiteres Konto verbinden' : 'Mit Google verbinden'));
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
@@ -211,7 +215,7 @@ function connectButton() {
 
 function mailItem(m) {
   return el('li', { class: 'mail' + (m.unread ? ' unread' : '') },
-    el('a', { href: m.link, target: '_blank', rel: 'noopener' },
+    el('a', { href: m.link, target: '_blank', rel: 'noopener', onclick: (e) => { e.preventDefault(); openMail(m); } },
       el('div', { class: 'row' }, el('b', {}, m.from), el('time', { datetime: m.date }, relDate(m.date))),
       el('div', { class: 'subject' }, m.subject || '(ohne Betreff)'),
       el('div', { class: 'snippet' }, m.snippet),
@@ -249,6 +253,9 @@ function renderMails() {
         el('h2', {}, el('span', { class: 'dot' }), el('span', { class: 'addr' }, a.email)),
         el('span', { class: 'count' }, list.length)),
       unread ? el('small', { class: 'muted' }, plural(unread, 'ungelesen', 'ungelesen')) : null,
+      a.can_modify === false && el('div', { class: 'notice' },
+        el('span', {}, 'Neu verbinden, um Mails hier zu löschen und zu archivieren.'),
+        connectButton('Neu verbinden')),
       list.length ? el('ul', { class: 'list' }, list.map(mailItem))
         : el('p', { class: 'muted' }, google.loading ? 'Lade …' : 'Alles beantwortet. 🎉'),
       el('button', {
@@ -261,6 +268,57 @@ function renderMails() {
     el('div', { class: 'foot' }, connectButton(),
       el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung und no-reply-Absender sind ausgeblendet.')),
   );
+}
+
+// ---------- Mail-Ansicht ----------
+
+let openThread = null;
+
+async function openMail(m) {
+  openThread = m;
+  const dlg = $('mail-dialog');
+  dlg.className = accClass(m.account);
+  $('mail-dialog-account').textContent = m.account;
+  $('mail-dialog-title').textContent = m.subject || '(ohne Betreff)';
+  $('mail-dialog-open').href = m.link;
+  $('mail-dialog-msg').textContent = '';
+  const acc = google.accounts.find((a) => a.email === m.account);
+  $('mail-dialog-trash').disabled = $('mail-dialog-archive').disabled = acc?.can_modify === false;
+  $('mail-dialog-trash').title = $('mail-dialog-archive').title = acc?.can_modify === false ? 'Erst das Konto neu verbinden' : '';
+  fill($('mail-dialog-body'), el('p', { class: 'muted' }, 'Lade …'));
+  if (!dlg.open) dlg.showModal();
+  try {
+    const { messages } = await google_('mail-get', { account: m.account, id: m.id });
+    if (openThread !== m) return;
+    fill($('mail-dialog-body'), messages.map((msg, i) => el('article', { class: 'msg-item' + (msg.mine ? ' mine' : '') },
+      el('div', { class: 'row' },
+        el('b', {}, msg.mine ? 'Du' : msg.from.replace(/\s*<[^>]+>/, '')),
+        el('time', {}, new Date(msg.date).toLocaleString('de-CH', { dateStyle: 'medium', timeStyle: 'short' }))),
+      i === messages.length - 1 || messages.length < 3
+        ? el('div', { class: 'msg-text' }, msg.body || '(kein Text)')
+        : el('details', {}, el('summary', {}, (msg.body || '').slice(0, 90) + ' …'), el('div', { class: 'msg-text' }, msg.body)),
+    )));
+    if (m.unread) { m.unread = false; renderMails(); }
+  } catch (e) {
+    fill($('mail-dialog-body'), el('p', { class: 'error' }, 'Die Mail konnte nicht geladen werden: ' + e.message));
+  }
+}
+
+async function mailAction(action) {
+  const m = openThread;
+  if (!m) return;
+  const btns = [$('mail-dialog-trash'), $('mail-dialog-archive')];
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    await google_(action, { account: m.account, id: m.id });
+    mails = mails.filter((x) => x !== m);
+    $('mail-dialog').close();
+    renderMails();
+  } catch (e) {
+    $('mail-dialog-msg').textContent = e.message;
+  } finally {
+    btns.forEach((b) => { b.disabled = false; });
+  }
 }
 
 async function disconnectGoogle(email) {
