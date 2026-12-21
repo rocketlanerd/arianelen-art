@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221a';
+import { $, el, isoDay } from './util.js?v=20261221b';
 
 let sb = null;
 let todos = [];
