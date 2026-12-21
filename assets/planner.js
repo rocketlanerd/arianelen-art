@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221h';
+import { $, el, isoDay } from './util.js?v=20261221i';
 
 let sb = null;
 let todos = [];
@@ -310,7 +310,41 @@ function mailItem(m) {
       el('div', { class: 'subject' }, m.subject || '(ohne Betreff)'),
       el('div', { class: 'snippet' }, m.snippet),
     ),
+    canTrash(m) && el('button', {
+      class: 'icon trash', type: 'button', title: 'Löschen (in den Papierkorb)', 'aria-label': 'Mail löschen',
+      onclick: (e) => trashFromList(m, e.currentTarget),
+    }, trashIcon()),
   );
+}
+
+const canTrash = (m) => google.accounts.find((a) => a.email === m.account && a.provider === m.provider)?.can_modify !== false;
+
+function trashIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3');
+  svg.append(path);
+  return svg;
+}
+
+// Direkt aus der Liste löschen (landet im Papierkorb von Gmail bzw. Outlook)
+async function trashFromList(m, btn) {
+  btn.disabled = true;
+  const li = btn.closest('li');
+  li.classList.add('removing');
+  try {
+    await call(m.provider, 'mail-trash', { account: m.account, id: m.id });
+    mails = mails.filter((x) => x !== m);
+    renderMails();
+  } catch (e) {
+    li.classList.remove('removing');
+    btn.disabled = false;
+    google.error = 'Löschen fehlgeschlagen: ' + e.message;
+    renderMails();
+  }
 }
 
 function renderMails() {

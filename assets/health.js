@@ -1,6 +1,6 @@
 // Gesundheit: Daten von Fitbit / Pixel Watch über die Google Health API (Edge Function "google", Aktion "health").
 // Kompakte Karten auf der Übersicht, ausführliche Auswertung (7 oder 30 Tage) im Reiter Gesundheit.
-import { $, el, isoDay } from './util.js?v=20261221h';
+import { $, el, isoDay } from './util.js?v=20261221i';
 
 let sb = null;
 let data = null; // Antwort der Funktion
