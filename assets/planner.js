@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221d';
+import { $, el, isoDay } from './util.js?v=20261221e';
 
 let sb = null;
 let todos = [];
@@ -19,6 +19,7 @@ const DAY_MS = 86400000;
 const RANGE_DAYS = 30;
 const REFRESH_MS = 60_000; // jede Minute nach neuen Mails schauen
 let knownMailIds = null; // für Benachrichtigungen bei neuen Mails
+const NEXT_EVENTS = 3; // so viele Termine auf der Übersicht
 const OVERVIEW_TODOS = 10; // so viele Todos auf der Übersicht
 const ACCOUNT_COLORS = 6; // acc-0 … acc-5 in style.css
 
@@ -39,6 +40,14 @@ function dayLabel(d) {
   if (diff === 0) return 'Heute';
   if (diff === 1) return 'Morgen';
   return day.toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+// "Heute", "Morgen" oder z. B. "Mi, 23. Dez."
+function shortDay(d) {
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((day - startOfToday()) / DAY_MS);
+  if (diff === 0) return 'Heute';
+  if (diff === 1) return 'Morgen';
+  return day.toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 function relDate(s) {
   const d = new Date(s);
@@ -219,9 +228,14 @@ function renderOverview() {
   $('tab-count-todos').textContent = open.length ? String(open.length) : '';
 
   // Heute-Block
-  fill($('today-events'), today.length
-    ? el('ul', { class: 'list' }, today.map(eventItem))
-    : el('p', { class: 'muted' }, 'Heute stehen keine Termine an.'));
+  // Die nächsten drei Termine, die noch nicht vorbei sind (auch an späteren Tagen)
+  const upcoming = allEvents().filter((e) => {
+    const end = e.all_day ? new Date(e.start.getTime() + DAY_MS) : e.ends_at ? new Date(e.ends_at) : e.start;
+    return end > now;
+  }).slice(0, NEXT_EVENTS);
+  fill($('today-events'), upcoming.length
+    ? el('ul', { class: 'list' }, upcoming.map((e) => eventItem(e, true)))
+    : el('p', { class: 'muted' }, `Keine Termine in den nächsten ${RANGE_DAYS} Tagen.`));
   // Alle offenen Todos: Fällige zuerst (nach Datum), dann die ohne Datum
   const sorted = [...open].sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999'));
   const shown = sorted.slice(0, OVERVIEW_TODOS);
@@ -515,12 +529,13 @@ function renderEvents() {
   renderOverview();
 }
 
-function eventItem(e) {
+function eventItem(e, withDay = false) {
   let when = 'ganztägig';
   if (!e.all_day) {
     when = fmtTime(e.start);
     if (e.ends_at) when += '–' + fmtTime(new Date(e.ends_at));
   }
+  const day = withDay && shortDay(e.start);
   const del = e.source === 'local' && el('button', {
     class: 'icon', type: 'button', title: 'Termin löschen', 'aria-label': 'Termin löschen',
     onclick: async () => {
@@ -534,7 +549,7 @@ function eventItem(e) {
   const extra = (e.accounts || []).slice(1);
   return el('li', { class: 'event ' + (e.source === 'local' ? 'acc-local' : accClass(e.account, e.provider)) },
     el('span', { class: 'bar' }),
-    el('span', { class: 'when' }, when),
+    el('span', { class: 'when' }, day && el('small', { class: 'when-day' }, day), when),
     el('div', { class: 'what' }, el('b', {}, title,
       extra.map((a) => el('span', { class: 'dot mini ' + accClass(a.email, a.provider), title: 'auch in ' + a.email }))), sub && el('small', {}, sub)),
     del,
