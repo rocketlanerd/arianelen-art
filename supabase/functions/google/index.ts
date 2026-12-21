@@ -231,7 +231,9 @@ async function mailsFor(acc: Account) {
 // ---------- Kalender ----------
 
 async function eventsFor(acc: Account, timeMin: string, timeMax: string) {
-  const cals = await gapi(acc, 'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader');
+  // Nur eigene Kalender (Besitz- oder Schreibrecht). Abonnierte Kalender wie Kalenderwochen,
+  // Feiertage oder Geburtstage sind nur lesbar und werden so ausgeblendet.
+  const cals = await gapi(acc, 'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer');
   const visible = (cals.items ?? []).filter((c: any) => c.selected !== false && !c.hidden);
   const lists = await Promise.all(visible.map(async (c: any) => {
     const qs = new URLSearchParams({ timeMin, timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '100' });
