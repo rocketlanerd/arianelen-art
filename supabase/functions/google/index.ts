@@ -34,6 +34,7 @@ const SCOPES = [
   'https://www.googleapis.com/auth/gmail.modify', // lesen, als gelesen markieren, archivieren, Papierkorb
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/tasks', // Google Tasks lesen und bearbeiten
 ].join(' ');
 
 // Google Health (Fitbit / Pixel Watch), nur lesend. Wird pro Konto zusätzlich freigegeben.
@@ -98,6 +99,7 @@ async function currentUser(req: Request): Promise<string> {
 type Account = { email: string; refresh_token: string; scope?: string | null };
 const canModify = (a: Account) => (a.scope ?? '').includes('gmail.modify');
 const hasHealth = (a: Account) => (a.scope ?? '').includes('googlehealth.');
+const hasTasks = (a: Account) => (a.scope ?? '').split(' ').includes('https://www.googleapis.com/auth/tasks');
 
 async function accounts(userId: string): Promise<Account[]> {
   const { data, error } = await db.from('google_accounts')
@@ -199,10 +201,26 @@ function bodyText(payload: any): string {
 const MAIL_QUERY = 'in:inbox newer_than:30d -category:promotions -category:social -category:updates -category:forums';
 const AUTOMATED = /(no-?reply|do-?not-?reply|mailer-daemon|notifications?@|newsletter)/i;
 
+// Alle Unterhaltungen im Posteingang der letzten 30 Tage. reply = wartet auf eine Antwort von mir
+// (nicht beantwortet, kein Werbe-/Newsletter-/no-reply-Absender).
+const INBOX_QUERY = 'in:inbox newer_than:30d';
+const MAIL_LIMIT = 50;
+const CATEGORY: Record<string, string> = {
+  CATEGORY_PROMOTIONS: 'Werbung', CATEGORY_SOCIAL: 'Soziale Netzwerke',
+  CATEGORY_UPDATES: 'Benachrichtigungen', CATEGORY_FORUMS: 'Foren',
+};
+
+// Viele Anfragen gleichzeitig mag Gmail nicht: in Paketen abarbeiten
+async function inBatches<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...await Promise.all(items.slice(i, i + size).map(fn)));
+  return out;
+}
+
 async function mailsFor(acc: Account) {
-  const list = await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=30&q=${encodeURIComponent(MAIL_QUERY)}`);
-  const threads = await Promise.all((list.threads ?? []).map((t: { id: string }) =>
-    gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${t.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)));
+  const list = await gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${MAIL_LIMIT}&q=${encodeURIComponent(INBOX_QUERY)}`);
+  const threads = await inBatches(list.threads ?? [], 10, (t: { id: string }) =>
+    gapi(acc, `https://gmail.googleapis.com/gmail/v1/users/me/threads/${t.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`));
   const out = [];
   for (const t of threads) {
     const msgs = t.messages ?? [];
@@ -211,9 +229,10 @@ async function mailsFor(acc: Account) {
     const header = (m: any, name: string) =>
       (m.payload?.headers ?? []).find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
     const from = header(last, 'From');
-    // Letzte Nachricht ist von mir -> bereits beantwortet. Automatische Absender brauchen keine Antwort.
-    if ((last.labelIds ?? []).includes('SENT') || from.toLowerCase().includes(acc.email.toLowerCase())) continue;
-    if (AUTOMATED.test(from)) continue;
+    const labels = new Set(msgs.flatMap((m: any) => m.labelIds ?? []));
+    // Letzte Nachricht ist von mir -> bereits beantwortet
+    const answered = (last.labelIds ?? []).includes('SENT') || from.toLowerCase().includes(acc.email.toLowerCase());
+    const category = Object.keys(CATEGORY).find((c) => labels.has(c));
     out.push({
       id: t.id,
       account: acc.email,
@@ -221,7 +240,10 @@ async function mailsFor(acc: Account) {
       subject: header(msgs[0], 'Subject'),
       snippet: decodeEntities(last.snippet ?? ''),
       date: new Date(Number(last.internalDate)).toISOString(),
-      unread: msgs.some((m: any) => (m.labelIds ?? []).includes('UNREAD')),
+      unread: labels.has('UNREAD'),
+      answered,
+      category: category ? CATEGORY[category] : null,
+      reply: !answered && !category && !AUTOMATED.test(from),
       link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(acc.email)}#inbox/${t.id}`,
     });
   }
@@ -486,11 +508,67 @@ async function healthFor(acc: Account, today: string, span: number) {
 
 // ---------- Aktionen ----------
 
+// ---------- Google Tasks ----------
+
+const TASKS_API = 'https://tasks.googleapis.com/tasks/v1';
+const DONE_DAYS = 30; // erledigte Aufgaben so lange mitschicken
+
+async function tasksAccount(userId: string, email: string) {
+  const acc = await accountFor(userId, email);
+  if (!hasTasks(acc)) throw new HttpError(403, `Bitte ${acc.email} neu verbinden, damit das Dashboard Google Tasks nutzen darf.`);
+  return acc;
+}
+
+function mapTask(t: any, account: string, list: string) {
+  return {
+    id: t.id, account, list, title: t.title ?? '', notes: t.notes ?? '',
+    due: t.due ? String(t.due).slice(0, 10) : null,
+    done: t.status === 'completed', completed: t.completed ?? null,
+    parent: t.parent ?? null, position: t.position ?? '', link: t.webViewLink ?? null,
+  };
+}
+
+async function tasksFor(acc: Account) {
+  const lists = (await gapi(acc, `${TASKS_API}/users/@me/lists?maxResults=100`)).items ?? [];
+  const cutoff = new Date(Date.now() - DONE_DAYS * 86400000).toISOString();
+  const perList = await Promise.all(lists.map(async (l: any) => {
+    const out: any[] = [];
+    let page = '';
+    for (let i = 0; i < 5; i++) {
+      const qs = new URLSearchParams({ maxResults: '100', showCompleted: 'true', showHidden: 'true' });
+      if (page) qs.set('pageToken', page);
+      const j = await gapi(acc, `${TASKS_API}/lists/${encodeURIComponent(l.id)}/tasks?${qs}`);
+      out.push(...(j.items ?? []));
+      page = j.nextPageToken ?? '';
+      if (!page) break;
+    }
+    return out.filter((t) => !t.deleted && (t.title ?? '').trim() && (t.status !== 'completed' || (t.completed ?? '') >= cutoff))
+      .map((t) => mapTask(t, acc.email, l.id));
+  }));
+  return {
+    lists: lists.map((l: any) => ({ account: acc.email, id: l.id, title: l.title ?? 'Aufgaben' })),
+    tasks: perList.flat(),
+  };
+}
+
+const dueValue = (d: unknown) => (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00.000Z` : null);
+
+// Liste per ID nehmen, sonst per Name suchen und bei Bedarf neu anlegen
+async function resolveList(acc: Account, id?: string, title?: string) {
+  if (id) return id;
+  const name = String(title ?? '').trim().slice(0, 100);
+  if (!name) return '@default';
+  const lists = (await gapi(acc, `${TASKS_API}/users/@me/lists?maxResults=100`)).items ?? [];
+  const hit = lists.find((l: any) => (l.title ?? '').toLowerCase() === name.toLowerCase());
+  if (hit) return hit.id;
+  return (await gapi(acc, `${TASKS_API}/users/@me/lists`, { method: 'POST', body: JSON.stringify({ title: name }) })).id;
+}
+
 async function handle(userId: string, body: any) {
   switch (body.action) {
     case 'status': {
       if (!configured()) return { configured: false, accounts: [] };
-      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email, can_modify: canModify(a), health: hasHealth(a) })) };
+      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email, can_modify: canModify(a), health: hasHealth(a), tasks: hasTasks(a) })) };
     }
     case 'auth-url': {
       if (!configured()) throw new HttpError(503, 'Google ist noch nicht eingerichtet.');
@@ -500,6 +578,7 @@ async function handle(userId: string, body: any) {
         access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'true',
         state: await makeState(userId),
       });
+      if (typeof body.hint === 'string' && body.hint.includes('@')) qs.set('login_hint', body.hint);
       return { url: `https://accounts.google.com/o/oauth2/v2/auth?${qs}` };
     }
     case 'mails': {
@@ -582,6 +661,46 @@ async function handle(userId: string, body: any) {
       await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(acc.refresh_token)}`, { method: 'POST' })
         .catch(() => {});
       await db.from('google_accounts').delete().eq('user_id', userId).eq('email', acc.email);
+      return { ok: true };
+    }
+    case 'tasks': {
+      const accs = (await accounts(userId)).filter(hasTasks);
+      const all = await Promise.allSettled(accs.map(tasksFor));
+      return {
+        lists: all.flatMap((r) => r.status === 'fulfilled' ? r.value.lists : []),
+        tasks: all.flatMap((r) => r.status === 'fulfilled' ? r.value.tasks : []),
+        errors: all.flatMap((r) => r.status === 'rejected' ? [String(r.reason?.message ?? r.reason)] : []),
+      };
+    }
+    case 'task-create': {
+      const acc = await tasksAccount(userId, body.account);
+      const title = String(body.title ?? '').trim().slice(0, 1000);
+      if (!title) throw new HttpError(400, 'Titel fehlt.');
+      const list = await resolveList(acc, body.list, body.list_title);
+      const t = await gapi(acc, `${TASKS_API}/lists/${encodeURIComponent(list)}/tasks`, {
+        method: 'POST', body: JSON.stringify({ title, due: dueValue(body.due) ?? undefined, notes: body.notes || undefined }),
+      });
+      // '@default' durch die echte Listen-ID ersetzen
+      const realList = list === '@default'
+        ? ((await gapi(acc, `${TASKS_API}/users/@me/lists?maxResults=100`)).items ?? [])[0]?.id ?? list : list;
+      return { task: mapTask(t, acc.email, realList) };
+    }
+    case 'task-update': {
+      const acc = await tasksAccount(userId, body.account);
+      const patch: Record<string, unknown> = {};
+      if (typeof body.done === 'boolean') {
+        patch.status = body.done ? 'completed' : 'needsAction';
+        if (!body.done) patch.completed = null;
+      }
+      if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 1000);
+      if ('due' in body) patch.due = dueValue(body.due);
+      const t = await gapi(acc, `${TASKS_API}/lists/${encodeURIComponent(body.list)}/tasks/${encodeURIComponent(body.id)}`,
+        { method: 'PATCH', body: JSON.stringify(patch) });
+      return { task: mapTask(t, acc.email, body.list) };
+    }
+    case 'task-delete': {
+      const acc = await tasksAccount(userId, body.account);
+      await gapi(acc, `${TASKS_API}/lists/${encodeURIComponent(body.list)}/tasks/${encodeURIComponent(body.id)}`, { method: 'DELETE' });
       return { ok: true };
     }
     case 'health': {

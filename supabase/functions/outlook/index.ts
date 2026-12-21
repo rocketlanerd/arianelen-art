@@ -151,10 +151,9 @@ async function mailsFor(acc: Account) {
   const out = [];
   for (const [conv, msgs] of byConv) {
     const latest = msgs[0]; // neueste zuerst
-    if (latest.inferenceClassification === 'other') continue; // wie Gmail-Kategorien: nur "Relevant"
-    if (AUTOMATED.test(fromAddr(latest)) || fromAddr(latest) === acc.email.toLowerCase()) continue;
+    const other = latest.inferenceClassification === 'other'; // "Weitere" statt "Relevant"
     const sentAt = lastSent.get(conv);
-    if (sentAt && sentAt > latest.receivedDateTime) continue; // bereits beantwortet
+    const answered = fromAddr(latest) === acc.email.toLowerCase() || Boolean(sentAt && sentAt > latest.receivedDateTime);
     out.push({
       id: latest.id,
       account: acc.email,
@@ -164,6 +163,9 @@ async function mailsFor(acc: Account) {
       snippet: (latest.bodyPreview ?? '').replace(/\s+/g, ' ').slice(0, 200),
       date: latest.receivedDateTime,
       unread: msgs.some((m) => !m.isRead),
+      answered,
+      category: other ? 'Weitere' : null,
+      reply: !answered && !other && !AUTOMATED.test(fromAddr(latest)),
       link: latest.webLink,
     });
   }

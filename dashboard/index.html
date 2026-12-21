@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#131316">
   <link rel="apple-touch-icon" href="../assets/icon-192.png">
-  <link rel="stylesheet" href="../assets/style.css?v=20261221g">
+  <link rel="stylesheet" href="../assets/style.css?v=20261221h">
   <script src="../assets/vendor/supabase-js-2.120.1.min.js" defer></script>
-  <script type="module" src="../assets/dashboard.js?v=20261221g"></script>
+  <script type="module" src="../assets/dashboard.js?v=20261221h"></script>
 </head>
 <body>
   <section class="login" id="login-view" hidden>
@@ -92,7 +92,11 @@
     </section>
 
     <section id="tab-mails" hidden>
-      <header class="subhead"><h2>Mails zu beantworten</h2>
+      <header class="subhead"><h2 id="mail-title">Mails</h2>
+        <div class="seg" id="mail-filter" role="group" aria-label="Welche Mails">
+          <button type="button" data-filter="all" aria-pressed="true">Alle</button>
+          <button type="button" data-filter="reply" aria-pressed="false">Zu beantworten</button>
+        </div>
         <button class="btn ghost small" id="mail-refresh" type="button" hidden>Neu laden</button></header>
       <div id="mail-list" class="accounts-grid"></div>
       <div id="mail-foot"></div>
@@ -160,6 +164,7 @@
           <header><h2>Neues Todo</h2></header>
           <form id="todo-form" class="add">
             <input name="title" placeholder="Was ist zu tun?" required maxlength="500" aria-label="Todo">
+            <select name="target" id="todo-target" aria-label="Speichern in" hidden></select>
             <input name="list" id="todo-list-input" list="list-names" placeholder="Liste (z. B. Einkauf)" maxlength="60" aria-label="Liste">
             <input type="date" name="due" aria-label="Fällig am (optional)" title="Fällig am (optional)">
             <button class="btn" type="submit">Hinzufügen</button>
@@ -170,6 +175,7 @@
         <article class="panel">
           <nav class="filters" id="todo-lists" aria-label="Listen"></nav>
           <div id="todo-items"></div>
+          <div id="todo-foot"></div>
         </article>
       </div>
     </section>
