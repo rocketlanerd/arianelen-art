@@ -506,8 +506,6 @@ async function healthFor(acc: Account, today: string, span: number) {
   };
 }
 
-// ---------- Aktionen ----------
-
 // ---------- Google Tasks ----------
 
 const TASKS_API = 'https://tasks.googleapis.com/tasks/v1';
@@ -563,6 +561,8 @@ async function resolveList(acc: Account, id?: string, title?: string) {
   if (hit) return hit.id;
   return (await gapi(acc, `${TASKS_API}/users/@me/lists`, { method: 'POST', body: JSON.stringify({ title: name }) })).id;
 }
+
+// ---------- Aktionen ----------
 
 async function handle(userId: string, body: any) {
   switch (body.action) {
