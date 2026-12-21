@@ -356,32 +356,64 @@ const fromCivil = (c: any) => c?.date
   ? `${c.date.year}-${String(c.date.month).padStart(2, '0')}-${String(c.date.day).padStart(2, '0')}` : null;
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 
+// Manche Typen erlauben pro Abfrage höchstens 14 Tage, dann wird der Zeitraum aufgeteilt.
+const ROLLUP_14 = new Set(['total-calories', 'heart-rate', 'active-minutes', 'calories-in-heart-rate-zone']);
+
 async function dailyRollUp(acc: Account, type: string, from: string, to: string) {
-  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints:dailyRollUp`, {
-    method: 'POST',
-    body: JSON.stringify({ range: { start: civil(from), end: civil(to) }, windowSizeDays: 1 }),
-  }, healthScope(acc));
-  return j?.rollupDataPoints ?? [];
+  const step = ROLLUP_14.has(type) ? 14 : 90;
+  const chunks: [string, string][] = [];
+  for (let a = from; a < to; a = addDays(a, step)) {
+    const b = addDays(a, step);
+    chunks.push([a, b < to ? b : to]);
+  }
+  const parts = await Promise.all(chunks.map(async ([a, b]) => {
+    const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints:dailyRollUp`, {
+      method: 'POST',
+      body: JSON.stringify({ range: { start: civil(a), end: civil(b) }, windowSizeDays: 1 }),
+    }, healthScope(acc));
+    return j?.rollupDataPoints ?? [];
+  }));
+  return parts.flat();
 }
 
-async function listPoints(acc: Account, type: string, filter: string, pageSize = 25) {
-  const qs = new URLSearchParams({ filter, pageSize: String(pageSize) });
-  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints?${qs}`, {}, healthScope(acc));
-  return j?.dataPoints ?? [];
+async function listPoints(acc: Account, type: string, filter: string, pageSize = 25, maxPages = 1) {
+  const out: any[] = [];
+  let pageToken = '';
+  for (let i = 0; i < maxPages; i++) {
+    const qs = new URLSearchParams({ filter, pageSize: String(pageSize) });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints?${qs}`, {}, healthScope(acc));
+    out.push(...(j?.dataPoints ?? []));
+    pageToken = j?.nextPageToken ?? '';
+    if (!pageToken) break;
+  }
+  return out;
 }
 
-// Letzte 7 Tage: Schritte, aktive Zonenminuten, Distanz, Schlaf, Ruhepuls; dazu das letzte Gewicht (30 Tage).
-async function healthFor(acc: Account, today: string) {
+const num = (v: unknown) => (v == null || v === '' ? null : Number(v));
+const byDate = (a: any, b: any) => String(a.date).localeCompare(String(b.date));
+const durMin = (d?: string) => (d ? Math.round(parseFloat(d) / 60) : null); // "1234s" -> Minuten
+
+// Zeitraum (7 bis 31 Tage bis heute): Aktivität pro Tag, Schlaf, Herzwerte, Trainings; Gewicht der letzten 90 Tage.
+async function healthFor(acc: Account, today: string, span: number) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) today = new Date().toISOString().slice(0, 10);
-  const from = addDays(today, -6);
+  span = Math.min(31, Math.max(7, Math.round(span) || 7));
+  const from = addDays(today, 1 - span);
   const to = addDays(today, 1);
+  const dateFilter = (t: string) => `${t}.date >= "${from}" AND ${t}.date < "${to}"`;
   const tasks = {
     steps: dailyRollUp(acc, 'steps', from, to),
     azm: dailyRollUp(acc, 'active-zone-minutes', from, to),
     distance: dailyRollUp(acc, 'distance', from, to),
-    sleep: listPoints(acc, 'sleep', `sleep.interval.civil_end_time >= "${from}" AND sleep.interval.civil_end_time < "${to}"`),
-    rhr: listPoints(acc, 'daily-resting-heart-rate', `daily_resting_heart_rate.date >= "${from}" AND daily_resting_heart_rate.date < "${to}"`),
-    weight: listPoints(acc, 'weight', `weight.sample_time.civil_time >= "${addDays(today, -30)}" AND weight.sample_time.civil_time < "${to}"`, 50),
+    calories: dailyRollUp(acc, 'total-calories', from, to),
+    floors: dailyRollUp(acc, 'floors', from, to),
+    sleep: listPoints(acc, 'sleep', `sleep.interval.civil_end_time >= "${from}" AND sleep.interval.civil_end_time < "${to}"`, 25, 2),
+    rhr: listPoints(acc, 'daily-resting-heart-rate', dateFilter('daily_resting_heart_rate'), 100),
+    hrv: listPoints(acc, 'daily-heart-rate-variability', dateFilter('daily_heart_rate_variability'), 100),
+    spo2: listPoints(acc, 'daily-oxygen-saturation', dateFilter('daily_oxygen_saturation'), 100),
+    resp: listPoints(acc, 'daily-respiratory-rate', dateFilter('daily_respiratory_rate'), 100),
+    weight: listPoints(acc, 'weight', `weight.sample_time.civil_time >= "${addDays(today, -90)}" AND weight.sample_time.civil_time < "${to}"`, 200),
+    exercise: listPoints(acc, 'exercise', `exercise.interval.civil_start_time >= "${from}" AND exercise.interval.civil_start_time < "${to}"`, 25),
   };
   const keys = Object.keys(tasks) as (keyof typeof tasks)[];
   const settled = await Promise.allSettled(Object.values(tasks));
@@ -392,18 +424,22 @@ async function healthFor(acc: Account, today: string) {
     if (x.status === 'rejected') errors.push(String(x.reason?.message ?? x.reason));
   });
 
-  const days = new Map<string, { date: string; steps: number | null; azm: number | null; distance_m: number | null }>();
-  for (let i = 0; i < 7; i++) {
+  type Day = { date: string; steps: number | null; azm: number | null; distance_m: number | null; kcal: number | null; floors: number | null };
+  const days = new Map<string, Day>();
+  for (let i = 0; i < span; i++) {
     const d = addDays(from, i);
-    days.set(d, { date: d, steps: null, azm: null, distance_m: null });
+    days.set(d, { date: d, steps: null, azm: null, distance_m: null, kcal: null, floors: null });
   }
-  for (const p of r.steps) { const d = days.get(fromCivil(p.civilStartTime) ?? ''); if (d) d.steps = Number(p.steps?.countSum ?? 0); }
+  const dayOf = (p: any) => days.get(fromCivil(p.civilStartTime) ?? '');
+  for (const p of r.steps) { const d = dayOf(p); if (d) d.steps = Number(p.steps?.countSum ?? 0); }
   for (const p of r.azm) {
-    const d = days.get(fromCivil(p.civilStartTime) ?? '');
+    const d = dayOf(p);
     const z = p.activeZoneMinutes ?? {};
     if (d) d.azm = Number(z.sumInFatBurnHeartZone ?? 0) + Number(z.sumInCardioHeartZone ?? 0) + Number(z.sumInPeakHeartZone ?? 0);
   }
-  for (const p of r.distance) { const d = days.get(fromCivil(p.civilStartTime) ?? ''); if (d) d.distance_m = Math.round(Number(p.distance?.millimetersSum ?? 0) / 1000); }
+  for (const p of r.distance) { const d = dayOf(p); if (d) d.distance_m = Math.round(Number(p.distance?.millimetersSum ?? 0) / 1000); }
+  for (const p of r.calories) { const d = dayOf(p); if (d) d.kcal = Math.round(Number(p.totalCalories?.kcalSum ?? 0)); }
+  for (const p of r.floors) { const d = dayOf(p); if (d) d.floors = Number(p.floors?.countSum ?? 0); }
 
   const sleep = r.sleep.map((p: any) => p.sleep).filter(Boolean).map((s: any) => {
     const stage = (t: string) => Number((s.summary?.stagesSummary ?? []).find((x: any) => x.type === t)?.minutes ?? 0) || null;
@@ -417,15 +453,35 @@ async function healthFor(acc: Account, today: string) {
     };
   }).sort((a: any, b: any) => String(b.end).localeCompare(String(a.end)));
 
-  const resting_hr = r.rhr.map((p: any) => p.dailyRestingHeartRate).filter(Boolean)
-    .map((x: any) => ({ date: x.date ? fromCivil({ date: x.date }) : null, bpm: Number(x.beatsPerMinute) }))
-    .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+  const daily = (list: any[], key: string, map: (x: any) => number | null) => list.map((p: any) => p[key]).filter(Boolean)
+    .map((x: any) => ({ date: x.date ? fromCivil({ date: x.date }) : null, value: map(x) }))
+    .filter((x: any) => x.value != null && !Number.isNaN(x.value)).sort(byDate);
+  const resting_hr = daily(r.rhr, 'dailyRestingHeartRate', (x) => num(x.beatsPerMinute)).map((x: any) => ({ date: x.date, bpm: x.value }));
+  const hrv = daily(r.hrv, 'dailyHeartRateVariability', (x) => num(x.averageHeartRateVariabilityMilliseconds));
+  const spo2 = daily(r.spo2, 'dailyOxygenSaturation', (x) => num(x.averagePercentage));
+  const resp = daily(r.resp, 'dailyRespiratoryRate', (x) => num(x.breathsPerMinute));
 
-  const w = r.weight.map((p: any) => p.weight).filter(Boolean)
-    .sort((a: any, b: any) => String(b.sampleTime?.physicalTime).localeCompare(String(a.sampleTime?.physicalTime)))[0];
-  const weight = w ? { kg: Math.round(w.weightGrams / 100) / 10, date: fromCivil(w.sampleTime?.civilTime) } : null;
+  const weights = r.weight.map((p: any) => p.weight).filter(Boolean)
+    .map((w: any) => ({ date: fromCivil(w.sampleTime?.civilTime), time: w.sampleTime?.physicalTime ?? '', kg: Math.round(w.weightGrams / 100) / 10 }))
+    .sort((a: any, b: any) => String(a.time).localeCompare(String(b.time)));
+  const lastW = weights.at(-1);
+  const weight = lastW ? { kg: lastW.kg, date: lastW.date } : null;
 
-  return { days: [...days.values()], sleep, resting_hr, weight, errors: [...new Set(errors)] };
+  const workouts = r.exercise.map((p: any) => p.exercise).filter(Boolean).map((e: any) => ({
+    name: e.displayName || e.exerciseType || 'Training',
+    start: e.interval?.startTime ?? null,
+    minutes: durMin(e.activeDuration) ?? (e.interval?.startTime && e.interval?.endTime
+      ? Math.round((Date.parse(e.interval.endTime) - Date.parse(e.interval.startTime)) / 60000) : null),
+    kcal: num(e.metricsSummary?.caloriesKcal),
+    distance_m: e.metricsSummary?.distanceMillimeters ? Math.round(e.metricsSummary.distanceMillimeters / 1000) : null,
+    avg_hr: num(e.metricsSummary?.averageHeartRateBeatsPerMinute),
+    steps: num(e.metricsSummary?.steps),
+  })).sort((a: any, b: any) => String(b.start).localeCompare(String(a.start)));
+
+  return {
+    span, days: [...days.values()], sleep, resting_hr, hrv, spo2, resp,
+    weights: weights.map(({ date, kg }: any) => ({ date, kg })), weight, workouts, errors: [...new Set(errors)],
+  };
 }
 
 // ---------- Aktionen ----------
@@ -531,7 +587,7 @@ async function handle(userId: string, body: any) {
     case 'health': {
       const acc = (await accounts(userId)).find(hasHealth);
       if (!acc) return { connected: false };
-      return { connected: true, account: acc.email, ...(await healthFor(acc, String(body.today ?? ''))) };
+      return { connected: true, account: acc.email, ...(await healthFor(acc, String(body.today ?? ''), Number(body.days ?? 7))) };
     }
     default:
       throw new HttpError(400, 'Unbekannte Aktion.');

@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#131316">
   <link rel="apple-touch-icon" href="../assets/icon-192.png">
-  <link rel="stylesheet" href="../assets/style.css?v=20261221e">
+  <link rel="stylesheet" href="../assets/style.css?v=20261221f">
   <script src="../assets/vendor/supabase-js-2.120.1.min.js" defer></script>
-  <script type="module" src="../assets/dashboard.js?v=20261221e"></script>
+  <script type="module" src="../assets/dashboard.js?v=20261221f"></script>
 </head>
 <body>
   <section class="login" id="login-view" hidden>
@@ -64,15 +64,10 @@
           <b id="tile-todo-n">–</b>
           <span class="tile-sub" id="tile-todo-sub"></span>
         </button>
-        <button type="button" class="tile tile-health" data-goto="health">
-          <span class="tile-label">Gesundheit</span>
-          <b id="tile-health-n">–</b>
-          <span class="tile-sub" id="tile-health-sub"></span>
-        </button>
         <a class="tile tile-family" id="tile-family" href="https://familylink.google.com/" target="_blank" rel="noopener">
           <span class="tile-label">Family Link</span>
           <b>📍</b>
-          <span class="tile-sub">Standort &amp; Bildschirmzeit öffnen</span>
+          <span class="tile-sub">Standort &amp; Bildschirmzeit</span>
         </a>
         <button type="button" class="tile tile-insta" data-goto="insta">
           <span class="tile-label">Instagram</span>
@@ -80,6 +75,10 @@
           <span class="tile-sub" id="tile-insta-sub"></span>
         </button>
       </div>
+      <section class="ov-health" id="overview-health" hidden>
+        <header class="subhead"><h2>Gesundheit</h2><button type="button" class="linkish" data-goto="health">Details →</button></header>
+        <div class="hcards" id="overview-health-cards"></div>
+      </section>
       <div class="today">
         <article class="panel accent-event">
           <header><h2>Nächste Termine</h2><button type="button" class="linkish" data-goto="events">Alle Termine →</button></header>
@@ -101,6 +100,10 @@
 
     <section id="tab-health" hidden>
       <header class="subhead"><h2>Gesundheit</h2>
+        <div class="seg" id="health-span" role="group" aria-label="Zeitraum" hidden>
+          <button type="button" data-span="7" aria-pressed="true">7 Tage</button>
+          <button type="button" data-span="30" aria-pressed="false">30 Tage</button>
+        </div>
         <button class="btn ghost small" id="health-refresh" type="button" hidden>Neu laden</button></header>
       <div id="health-box"></div>
     </section>

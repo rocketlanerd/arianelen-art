@@ -236,7 +236,7 @@ details p { white-space: pre-wrap; margin: 0.5rem 0 0; }
 .prose p { color: var(--fg); }
 
 /* Kacheln */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .tile {
   --c: var(--accent);
   appearance: none; text-align: left; cursor: pointer; font: inherit; color: var(--fg);
@@ -362,3 +362,45 @@ dialog#mail-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .stages span { background: var(--acc); }
 .tile-family { --c: var(--c-family); color: var(--fg); text-decoration: none; }
 .event .when-day { display: block; font-size: 0.75rem; font-weight: 600; color: var(--fg); }
+
+/* Gesundheit auf der Übersicht */
+.ov-health { margin-bottom: 1rem; }
+.ov-health .subhead { margin-bottom: 0.6rem; }
+.hcards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.hcard { appearance: none; font: inherit; color: var(--fg); text-align: left; cursor: pointer; background: var(--card); border: 1px solid var(--line);
+  border-top: 3px solid var(--c); border-radius: 14px; padding: 0.85rem 1rem; display: grid; gap: 0.35rem; align-content: start; min-width: 0; }
+.hcard:hover, .hcard:focus-visible { box-shadow: 0 8px 24px -14px var(--c); outline: none; }
+.hlabel { font-size: 0.85rem; font-weight: 600; color: var(--c); }
+.hbig { font-size: 1.8rem; font-weight: 500; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.hbig small { font-size: 0.9rem; color: var(--muted); font-weight: 400; }
+@media (max-width: 760px) { .hcards { grid-template-columns: 1fr 1fr; gap: 0.75rem; } .hbig { font-size: 1.45rem; } }
+
+/* Gesundheit ausführlich */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; margin-left: auto; }
+.seg button { appearance: none; font: inherit; font-size: 0.82rem; border: 0; background: transparent; color: var(--muted); padding: 0.3rem 0.8rem; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.health-detail { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; }
+.health-detail .wide { grid-column: 1 / -1; }
+.health-detail .panel > header { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.health-detail h2 { font-size: 1rem; font-weight: 600; margin: 0; color: var(--c); }
+.stats { display: grid; gap: 0.75rem 1rem; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.hstat { display: grid; gap: 0.1rem; min-width: 0; }
+.hstat b { font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hstat small { font-size: 0.75rem; color: var(--muted); }
+.bars.dense { gap: 2px; }
+.bars.dense .track { max-width: none; border-radius: 3px; }
+.bars.dense .bar { border-radius: 3px; }
+.bars.dense small { font-size: 0.65rem; }
+.spark-wrap { display: grid; gap: 0.2rem; }
+.spark { width: 100%; height: auto; max-height: 90px; overflow: visible; }
+.spark polyline { fill: none; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.spark circle { fill: var(--c); }
+.spark-range { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.72rem; color: var(--muted); }
+.workouts li { display: grid; gap: 0.15rem; }
+.workouts .row { display: flex; justify-content: space-between; gap: 0.5rem; }
+@media (max-width: 760px) { .tiles > :last-child:nth-child(odd) { grid-column: span 2; } }
+.bars .col { min-width: 0; }
+.bars.dense .col small { overflow: visible; white-space: nowrap; }
+.bars .track { min-width: 0; overflow: hidden; }
+.bars .bar { flex: 1 1 auto; min-width: 0; }
+.bars .col { grid-template-columns: minmax(0, 1fr); }
