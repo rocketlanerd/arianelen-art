@@ -108,8 +108,11 @@ async function accounts(userId: string): Promise<Account[]> {
 
 const tokenCache = new Map<string, { token: string; exp: number }>();
 
-async function accessToken(acc: Account): Promise<string> {
-  const hit = tokenCache.get(acc.refresh_token);
+// scope: optional nur einen Teil der freigegebenen Berechtigungen ins Token nehmen.
+// Google Health lehnt Tokens ab, die auch Gmail- oder Kalender-Berechtigungen enthalten.
+async function accessToken(acc: Account, scope?: string): Promise<string> {
+  const key = acc.refresh_token + '|' + (scope ?? '');
+  const hit = tokenCache.get(key);
   if (hit && hit.exp > Date.now() + 60_000) return hit.token;
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
@@ -117,24 +120,28 @@ async function accessToken(acc: Account): Promise<string> {
     body: new URLSearchParams({
       client_id: CLIENT_ID, client_secret: CLIENT_SECRET,
       refresh_token: acc.refresh_token, grant_type: 'refresh_token',
+      ...(scope ? { scope } : {}),
     }),
   });
   const j = await res.json();
   if (!res.ok) throw new Error(`Google-Konto ${acc.email} muss neu verbunden werden (${j.error ?? res.status}).`);
-  tokenCache.set(acc.refresh_token, { token: j.access_token, exp: Date.now() + j.expires_in * 1000 });
+  tokenCache.set(key, { token: j.access_token, exp: Date.now() + j.expires_in * 1000 });
   return j.access_token;
 }
 
-async function gapi(acc: Account, url: string, init: RequestInit = {}) {
+async function gapi(acc: Account, url: string, init: RequestInit = {}, scope?: string) {
   const res = await fetch(url, {
     ...init,
-    headers: { ...(init.headers ?? {}), authorization: `Bearer ${await accessToken(acc)}`, 'content-type': 'application/json' },
+    headers: { ...(init.headers ?? {}), authorization: `Bearer ${await accessToken(acc, scope)}`, 'content-type': 'application/json' },
   });
   if (res.status === 204) return null;
   const j = await res.json();
   if (!res.ok) throw new Error(`Google (${acc.email}): ${j.error?.message ?? res.status}`);
   return j;
 }
+
+// Nur die Health-Berechtigungen, die das Konto wirklich freigegeben hat
+const healthScope = (acc: Account) => (acc.scope ?? '').split(' ').filter((x) => x.includes('/auth/googlehealth.')).join(' ');
 
 const decodeEntities = (s: string) => s
   .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
@@ -351,13 +358,13 @@ async function dailyRollUp(acc: Account, type: string, from: string, to: string)
   const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints:dailyRollUp`, {
     method: 'POST',
     body: JSON.stringify({ range: { start: civil(from), end: civil(to) }, windowSizeDays: 1 }),
-  });
+  }, healthScope(acc));
   return j?.rollupDataPoints ?? [];
 }
 
 async function listPoints(acc: Account, type: string, filter: string, pageSize = 25) {
   const qs = new URLSearchParams({ filter, pageSize: String(pageSize) });
-  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints?${qs}`);
+  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints?${qs}`, {}, healthScope(acc));
   return j?.dataPoints ?? [];
 }
 
@@ -416,7 +423,7 @@ async function healthFor(acc: Account, today: string) {
     .sort((a: any, b: any) => String(b.sampleTime?.physicalTime).localeCompare(String(a.sampleTime?.physicalTime)))[0];
   const weight = w ? { kg: Math.round(w.weightGrams / 100) / 10, date: fromCivil(w.sampleTime?.civilTime) } : null;
 
-  return { days: [...days.values()], sleep, resting_hr, weight, errors };
+  return { days: [...days.values()], sleep, resting_hr, weight, errors: [...new Set(errors)] };
 }
 
 // ---------- Aktionen ----------
