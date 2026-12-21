@@ -1,5 +1,5 @@
 // Gesundheit: Daten von Fitbit / Pixel Watch über die Google Health API (Edge Function "google", Aktion "health").
-import { $, el, isoDay } from './util.js?v=20261221b';
+import { $, el, isoDay } from './util.js?v=20261221c';
 
 let sb = null;
 let data = null; // Antwort der Funktion
