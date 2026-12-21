@@ -1,5 +1,5 @@
 // Gesundheit: Daten von Fitbit / Pixel Watch über die Google Health API (Edge Function "google", Aktion "health").
-import { $, el, isoDay } from './util.js?v=20261221a';
+import { $, el, isoDay } from './util.js?v=20261221b';
 
 let sb = null;
 let data = null; // Antwort der Funktion
@@ -44,6 +44,8 @@ export async function loadHealth() {
   render();
   try {
     data = await call('health', { today: isoDay(new Date()) });
+    // Datum der Nacht = Aufwachtag in lokaler Zeit (unabhängig vom Format der API)
+    for (const n of data.sleep ?? []) if (n.end) n.date = isoDay(new Date(n.end));
     error = data.errors?.length ? data.errors.join(' ') : null;
   } catch (e) {
     error = e.message;
