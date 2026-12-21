@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221g';
+import { $, el, isoDay } from './util.js?v=20261221h';
 
 let sb = null;
 let todos = [];
@@ -11,7 +11,11 @@ const PROVIDERS = ['google', 'outlook'];
 const PROVIDER_NAME = { google: 'Google', outlook: 'Outlook' };
 const emptyState = () => ({ accounts: [], configured: { google: true, outlook: false }, error: null, loading: false });
 let google = emptyState();
-let todoList = 'Alle';
+let mailFilter = localStorage.getItem('mail-filter') === 'reply' ? 'reply' : 'all';
+let todoList = 'Alle'; // 'Alle' oder Listen-Schlüssel (l:Name bzw. g:Konto:ListenID)
+// Google Tasks aller Konten mit Tasks-Freigabe
+let gTasks = { lists: [], tasks: [], errors: [], loadedAt: 0, loading: false };
+const TASKS_REFRESH_MS = 5 * 60_000;
 let refreshTimer = null;
 
 const connected = () => google.accounts.length > 0;
@@ -77,6 +81,13 @@ export function initPlanner(client) {
   });
   $('event-date').value = isoDay(new Date());
   $('mail-refresh').addEventListener('click', () => loadGoogle());
+  for (const b of document.querySelectorAll('#mail-filter [data-filter]')) {
+    b.addEventListener('click', () => {
+      mailFilter = b.dataset.filter;
+      localStorage.setItem('mail-filter', mailFilter);
+      renderMails();
+    });
+  }
   $('mail-dialog-close').addEventListener('click', () => $('mail-dialog').close());
   $('mail-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('mail-dialog-trash').addEventListener('click', () => mailAction('mail-trash'));
@@ -102,6 +113,7 @@ export async function loadPlanner() {
 export function clearPlanner() {
   clearInterval(refreshTimer);
   todos = []; events = []; gEvents = []; mails = [];
+  gTasks = { lists: [], tasks: [], errors: [], loadedAt: 0, loading: false };
   knownMailIds = null;
   google = emptyState();
 }
@@ -164,6 +176,8 @@ async function loadGoogle() {
   google.loading = false;
   renderMails();
   renderEvents();
+  if (Date.now() - gTasks.loadedAt > TASKS_REFRESH_MS) loadTasks();
+  else renderTodos();
 }
 
 // ---------- Übersicht (Kacheln + Heute) ----------
@@ -206,9 +220,11 @@ function renderOverview() {
     setTile('mail', '–', 'Noch kein Konto verbunden');
   } else {
     const unread = mails.filter((m) => m.unread).length;
-    setTile('mail', unread, plural(mails.length, 'Mail wartet auf Antwort', 'Mails warten auf Antwort'));
+    const toAnswer = mails.filter(needsReply).length;
+    setTile('mail', unread, plural(toAnswer, 'Mail wartet auf Antwort', 'Mails warten auf Antwort'));
   }
-  $('tab-count-mails').textContent = mails.length ? String(mails.length) : '';
+  const unreadAll = mails.filter((m) => m.unread).length;
+  $('tab-count-mails').textContent = unreadAll ? String(unreadAll) : '';
 
   // Termine heute
   const todayKey = isoDay(new Date());
@@ -218,8 +234,8 @@ function renderOverview() {
   setTile('event', today.length,
     next ? `Nächster: ${fmtTime(next.start)} ${next.title}` : today.length ? 'Keine weiteren heute' : 'Freier Tag');
 
-  // Todos
-  const open = todos.filter((t) => !t.done);
+  // Todos (Dashboard + Google Tasks)
+  const open = allTodos().filter((t) => !t.done);
   const overdue = open.filter((t) => t.due_date && t.due_date < todayKey).length;
   const dueToday = open.filter((t) => t.due_date === todayKey).length;
   setTile('todo', open.length,
@@ -280,10 +296,17 @@ function connectButton(provider, label) {
 
 const connectButtons = () => PROVIDERS.filter((p) => google.configured[p]).map((p) => connectButton(p));
 
+// Ältere Funktions-Versionen schicken kein reply-Feld: dann galt alles als "zu beantworten"
+const needsReply = (m) => m.reply !== false;
+const visibleMails = () => (mailFilter === 'reply' ? mails.filter(needsReply) : mails);
+
 function mailItem(m) {
-  return el('li', { class: 'mail' + (m.unread ? ' unread' : '') },
+  const tags = [m.answered && 'beantwortet', m.category].filter(Boolean);
+  return el('li', { class: 'mail' + (m.unread ? ' unread' : '') + (needsReply(m) ? '' : ' quiet') },
     el('a', { href: m.link, target: '_blank', rel: 'noopener', onclick: (e) => { e.preventDefault(); openMail(m); } },
-      el('div', { class: 'row' }, el('b', {}, m.from), el('time', { datetime: m.date }, relDate(m.date))),
+      el('div', { class: 'row' }, el('b', {}, m.from),
+        tags.length ? el('span', { class: 'mtags' }, tags.map((t) => el('small', { class: 'tag' }, t))) : null,
+        el('time', { datetime: m.date }, relDate(m.date))),
       el('div', { class: 'subject' }, m.subject || '(ohne Betreff)'),
       el('div', { class: 'snippet' }, m.snippet),
     ),
@@ -312,8 +335,10 @@ function renderMails() {
     return;
   }
 
+  for (const b of document.querySelectorAll('#mail-filter [data-filter]')) b.setAttribute('aria-pressed', String(b.dataset.filter === mailFilter));
+  $('mail-title').textContent = mailFilter === 'reply' ? 'Mails zu beantworten' : 'Alle Mails';
   fill(box, google.accounts.map((a) => {
-    const list = mails.filter((m) => m.account === a.email && m.provider === a.provider);
+    const list = visibleMails().filter((m) => m.account === a.email && m.provider === a.provider);
     const unread = list.filter((m) => m.unread).length;
     return el('article', { class: 'panel account ' + accClass(a.email, a.provider) },
       el('header', {},
@@ -325,7 +350,7 @@ function renderMails() {
         el('span', {}, 'Neu verbinden, um Mails hier zu löschen und zu archivieren.'),
         connectButton(a.provider, 'Neu verbinden')),
       list.length ? el('ul', { class: 'list' }, list.map(mailItem))
-        : el('p', { class: 'muted' }, google.loading ? 'Lade …' : 'Alles beantwortet. 🎉'),
+        : el('p', { class: 'muted' }, google.loading ? 'Lade …' : mailFilter === 'reply' ? 'Alles beantwortet. 🎉' : 'Keine Mails im Posteingang.'),
       el('button', {
         class: 'linkish quiet', type: 'button', onclick: () => disconnectAccount(a),
       }, 'Konto trennen'),
@@ -334,7 +359,7 @@ function renderMails() {
   fill($('mail-foot'),
     google.error && el('p', { class: 'error' }, google.error),
     el('div', { class: 'foot' }, notifyBox(), el('div', { class: 'row' }, connectButtons()),
-      el('small', { class: 'muted' }, 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung, Newsletter und no-reply-Absender sind ausgeblendet.')),
+      el('small', { class: 'muted' }, mailFilter === 'reply' ? 'Gezeigt werden Unterhaltungen der letzten 30 Tage, bei denen die letzte Mail nicht von dir ist. Werbung, Newsletter und no-reply-Absender sind ausgeblendet.' : 'Gezeigt werden alle Unterhaltungen im Posteingang der letzten 30 Tage (höchstens 50 pro Konto). Graue Einträge brauchen keine Antwort.')),
   );
 }
 
@@ -391,7 +416,7 @@ function notifyNewMails(list) {
   const ids = new Set(list.map((m) => m.id));
   // Mit Push kommt die Meldung schon vom Server, sonst doppelt
   if (knownMailIds && !pushSub && canNotify() && Notification.permission === 'granted') {
-    const fresh = list.filter((m) => m.unread && !knownMailIds.has(m.id));
+    const fresh = list.filter((m) => m.unread && needsReply(m) && !knownMailIds.has(m.id));
     if (fresh.length === 1) {
       const m = fresh[0];
       const n = new Notification(m.from, { body: `${m.subject || '(ohne Betreff)'}\n${m.snippet}`, tag: 'mail-' + m.id });
@@ -600,34 +625,198 @@ async function addEvent(ev) {
   }
 }
 
-// ---------- Todos ----------
+// ---------- Todos (Dashboard + Google Tasks) ----------
 
-function listNames() {
-  return [...new Set(todos.map((t) => t.list))].sort((a, b) => a.localeCompare(b, 'de'));
+const tasksAccounts = () => google.accounts.filter((a) => a.provider === 'google' && a.tasks);
+const LOCAL = 'local';
+const shortMail = (email) => email.split('@')[0];
+
+async function loadTasks() {
+  if (!tasksAccounts().length) {
+    gTasks = { lists: [], tasks: [], errors: [], loadedAt: Date.now(), loading: false };
+    renderTodos();
+    return;
+  }
+  gTasks.loading = true;
+  try {
+    const r = await call('google', 'tasks');
+    gTasks = { lists: r.lists || [], tasks: r.tasks || [], errors: r.errors || [], loadedAt: Date.now(), loading: false };
+  } catch (e) {
+    gTasks.errors = [e.message];
+    gTasks.loading = false;
+    gTasks.loadedAt = Date.now();
+  }
+  renderTodos();
+}
+
+// Anzeigenamen der Google-Listen; gleiche Namen in mehreren Konten bekommen das Konto dazu
+function googleListLabels() {
+  const count = new Map();
+  for (const l of gTasks.lists) count.set(l.title.toLowerCase(), (count.get(l.title.toLowerCase()) || 0) + 1);
+  const local = new Set(todos.map((t) => t.list.toLowerCase()));
+  return new Map(gTasks.lists.map((l) => {
+    const dup = count.get(l.title.toLowerCase()) > 1 || local.has(l.title.toLowerCase());
+    return [`g:${l.account}:${l.id}`, dup ? `${l.title} · ${shortMail(l.account)}` : l.title];
+  }));
+}
+
+// Alle Todos in einer Form: { key, source, title, done, due_date, listKey, listLabel, account? }
+function allTodos() {
+  const labels = googleListLabels();
+  const local = todos.map((t) => ({
+    ...t, key: 'l:' + t.id, source: LOCAL, listKey: 'l:' + t.list, listLabel: t.list, raw: t,
+  }));
+  const remote = gTasks.tasks.map((t) => ({
+    key: 'g:' + t.id, source: 'google', id: t.id, title: t.title, done: t.done, due_date: t.due,
+    account: t.account, list: t.list, listKey: `g:${t.account}:${t.list}`,
+    listLabel: labels.get(`g:${t.account}:${t.list}`) || 'Aufgaben', position: t.position, completed: t.completed, raw: t,
+  }));
+  return [...local, ...remote];
+}
+
+const byDue = (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999')
+  || (a.position || '').localeCompare(b.position || '');
+
+function listEntries(items) {
+  const labels = googleListLabels();
+  const map = new Map();
+  for (const l of gTasks.lists) map.set(`g:${l.account}:${l.id}`, { key: `g:${l.account}:${l.id}`, label: labels.get(`g:${l.account}:${l.id}`), account: l.account });
+  for (const t of items) if (!map.has(t.listKey)) map.set(t.listKey, { key: t.listKey, label: t.listLabel, account: t.account });
+  return [...map.values()].sort((a, b) => a.label.localeCompare(b.label, 'de'));
 }
 
 function renderTodos() {
-  const names = listNames();
-  if (todoList !== 'Alle' && !names.includes(todoList)) todoList = 'Alle';
-  fill($('todo-lists'), ['Alle', ...names].map((n) => {
-    const open = todos.filter((t) => !t.done && (n === 'Alle' || t.list === n)).length;
-    const b = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(todoList === n) },
-      n, open ? el('span', { class: 'count' }, open) : null);
-    b.addEventListener('click', () => { todoList = n; renderTodos(); });
+  const items = allTodos();
+  const lists = listEntries(items);
+  if (todoList !== 'Alle' && !lists.some((l) => l.key === todoList)) todoList = 'Alle';
+  fill($('todo-lists'), [{ key: 'Alle', label: 'Alle' }, ...lists].map((l) => {
+    const open = items.filter((t) => !t.done && (l.key === 'Alle' || t.listKey === l.key)).length;
+    const b = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(todoList === l.key) },
+      l.account && el('span', { class: 'dot mini-left ' + accClass(l.account, 'google') }),
+      l.label, open ? el('span', { class: 'count' }, open) : null);
+    b.addEventListener('click', () => { todoList = l.key; syncFormToList(); renderTodos(); });
     return b;
   }));
-  fill($('list-names'), names.map((n) => el('option', { value: n })));
-  if (todoList !== 'Alle') $('todo-list-input').value = todoList;
+  renderTargetSelect();
 
-  const shown = todos.filter((t) => todoList === 'Alle' || t.list === todoList);
-  const open = shown.filter((t) => !t.done);
-  const done = shown.filter((t) => t.done);
+  const shown = items.filter((t) => todoList === 'Alle' || t.listKey === todoList);
+  const open = shown.filter((t) => !t.done).sort(byDue);
+  const done = shown.filter((t) => t.done)
+    .sort((a, b) => (b.completed || b.done_at || '').localeCompare(a.completed || a.done_at || ''));
   fill($('todo-items'),
-    open.length ? el('ul', { class: 'list' }, open.map((t) => todoItem(t))) : el('p', { class: 'muted' }, 'Nichts offen.'),
+    open.length ? el('ul', { class: 'list' }, open.map((t) => todoItem(t))) : el('p', { class: 'muted' }, gTasks.loading ? 'Lade …' : 'Nichts offen.'),
     done.length ? el('details', {}, el('summary', {}, `Erledigt (${done.length})`),
       el('ul', { class: 'list' }, done.map((t) => todoItem(t)))) : null,
   );
+  renderTodoFoot(items);
   renderOverview();
+}
+
+// Hinweise unter der Liste: Konten ohne Tasks-Freigabe, Dashboard-Todos übernehmen, Fehler
+function renderTodoFoot(items) {
+  const missing = google.accounts.filter((a) => a.provider === 'google').filter((a) => !a.tasks);
+  const localOpen = items.filter((t) => t.source === LOCAL && !t.done);
+  const target = tasksAccounts()[0];
+  fill($('todo-foot'),
+    gTasks.errors.length ? el('p', { class: 'error' }, gTasks.errors.join(' ')) : null,
+    localOpen.length && target ? el('div', { class: 'notice' },
+      el('span', {}, `${plural(localOpen.length, 'Todo ist', 'Todos sind')} nur im Dashboard gespeichert.`),
+      moveButton(localOpen)) : null,
+    missing.length ? el('div', { class: 'notice' },
+      el('span', {}, tasksAccounts().length
+        ? 'Diese Konten zeigen noch keine Google Tasks. Neu verbinden, um sie auch hier zu sehen:'
+        : 'Verbinde deine Google-Konten neu, damit deine Google Tasks hier erscheinen und Änderungen in beide Richtungen gehen:'),
+      el('div', { class: 'row' }, missing.map((a) => reconnectTasksButton(a)))) : null,
+  );
+}
+
+function reconnectTasksButton(a) {
+  const btn = el('button', { class: 'btn ghost small', type: 'button' }, el('span', { class: 'dot ' + accClass(a.email, 'google') }), ' ' + a.email);
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      sessionStorage.setItem('return-tab', 'todos');
+      const { url } = await call('google', 'auth-url', { hint: a.email });
+      location.href = url;
+    } catch (e) {
+      btn.disabled = false;
+      $('todo-error').textContent = e.message;
+    }
+  });
+  return btn;
+}
+
+function moveButton(localOpen) {
+  const sel = el('select', { 'aria-label': 'Zielkonto' }, tasksAccounts().map((a) => el('option', { value: a.email }, a.email)));
+  sel.value = currentTarget() !== LOCAL ? currentTarget() : tasksAccounts()[0].email;
+  const btn = el('button', { class: 'btn small', type: 'button' }, 'In Google Tasks übernehmen');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = 'Übernehme …';
+    try {
+      for (const t of localOpen) {
+        const { task } = await call('google', 'task-create', {
+          account: sel.value, title: t.title, due: t.due_date,
+          list_title: t.list === 'Allgemein' ? '' : t.list,
+        });
+        gTasks.tasks.push(task);
+        const { error } = await sb.from('todos').delete().eq('id', t.id);
+        if (error) throw new Error(error.message);
+        todos = todos.filter((x) => x.id !== t.id);
+      }
+      $('todo-error').textContent = '';
+    } catch (e) {
+      $('todo-error').textContent = 'Übernehmen fehlgeschlagen: ' + e.message;
+    }
+    await loadTasks();
+  });
+  return el('div', { class: 'row' }, sel, btn);
+}
+
+// ----- Formular: wohin wird gespeichert? -----
+
+function currentTarget() {
+  const saved = localStorage.getItem('todo-target');
+  const accs = tasksAccounts();
+  if (saved === LOCAL || accs.some((a) => a.email === saved)) return saved;
+  return accs[0]?.email || LOCAL;
+}
+
+function renderTargetSelect() {
+  const sel = $('todo-target');
+  const accs = tasksAccounts();
+  sel.hidden = !accs.length;
+  fill(sel, accs.map((a) => el('option', { value: a.email }, 'Google Tasks · ' + a.email)),
+    el('option', { value: LOCAL }, 'Nur im Dashboard'));
+  sel.value = currentTarget();
+  if (!sel.dataset.wired) {
+    sel.dataset.wired = '1';
+    sel.addEventListener('change', () => { localStorage.setItem('todo-target', sel.value); renderListNames(); });
+  }
+  renderListNames();
+}
+
+function renderListNames() {
+  const target = $('todo-target').value || LOCAL;
+  const names = target === LOCAL
+    ? [...new Set(todos.map((t) => t.list))]
+    : gTasks.lists.filter((l) => l.account === target).map((l) => l.title);
+  fill($('list-names'), names.sort((a, b) => a.localeCompare(b, 'de')).map((n) => el('option', { value: n })));
+  $('todo-list-input').placeholder = target === LOCAL ? 'Liste (z. B. Einkauf)' : 'Liste (leer = Standardliste)';
+}
+
+// Beim Klick auf eine Liste das Formular passend vorbelegen
+function syncFormToList() {
+  if (todoList === 'Alle') return;
+  if (todoList.startsWith('l:')) {
+    localStorage.setItem('todo-target', LOCAL);
+    $('todo-list-input').value = todoList.slice(2);
+    return;
+  }
+  const l = gTasks.lists.find((x) => `g:${x.account}:${x.id}` === todoList);
+  if (!l) return;
+  localStorage.setItem('todo-target', l.account);
+  $('todo-list-input').value = l.title;
 }
 
 function todoItem(t, compact = false) {
@@ -636,10 +825,11 @@ function todoItem(t, compact = false) {
   const due = t.due_date && el('small', { class: overdue ? 'overdue' : '' },
     t.due_date === today ? 'heute' : new Date(t.due_date + 'T00:00').toLocaleDateString('de-CH', { day: 'numeric', month: 'short' }));
   const box = el('input', { type: 'checkbox', checked: t.done, 'aria-label': 'Erledigt' });
-  box.addEventListener('change', () => updateTodo(t, { done: box.checked, done_at: box.checked ? new Date().toISOString() : null }));
+  box.addEventListener('change', () => setDone(t, box.checked, box));
   return el('li', { class: 'todo' + (t.done ? ' done' : '') },
     el('label', {}, box, el('span', {}, t.title)),
-    (compact || todoList === 'Alle') && el('small', { class: 'tag' }, t.list),
+    (compact || todoList === 'Alle') && el('small', { class: 'tag' },
+      t.account && el('span', { class: 'dot mini-left ' + accClass(t.account, 'google') }), t.listLabel),
     due,
     !compact && el('button', {
       class: 'icon', type: 'button', title: 'Löschen', 'aria-label': 'Todo löschen',
@@ -652,33 +842,68 @@ async function addTodo(ev) {
   ev.preventDefault();
   const f = ev.currentTarget;
   const btn = f.querySelector('button[type=submit]');
-  const item = {
-    title: f.title.value.trim(),
-    list: f.list.value.trim() || 'Allgemein',
-    due_date: f.due.value || null,
-  };
-  if (!item.title) return;
+  const title = f.title.value.trim();
+  const listName = f.list.value.trim();
+  const target = tasksAccounts().length ? f.target.value : LOCAL;
+  if (!title) return;
   btn.disabled = true;
-  const { data, error } = await sb.from('todos').insert(item).select().single();
+  try {
+    if (target === LOCAL) {
+      const { data, error } = await sb.from('todos')
+        .insert({ title, list: listName || 'Allgemein', due_date: f.due.value || null }).select().single();
+      if (error) throw new Error(error.message);
+      todos.push(data);
+    } else {
+      const known = gTasks.lists.find((l) => l.account === target && l.title.toLowerCase() === listName.toLowerCase());
+      const { task } = await call('google', 'task-create', {
+        account: target, title, due: f.due.value || null,
+        ...(known ? { list: known.id } : { list_title: listName }),
+      });
+      gTasks.tasks.push(task);
+      if (!known && listName) { await loadTasks(); }
+    }
+    $('todo-error').textContent = '';
+    f.title.value = ''; f.due.value = '';
+    f.title.focus();
+  } catch (e) {
+    $('todo-error').textContent = 'Speichern fehlgeschlagen: ' + e.message;
+  }
   btn.disabled = false;
-  if (error) { $('todo-error').textContent = 'Speichern fehlgeschlagen: ' + error.message; return; }
-  $('todo-error').textContent = '';
-  todos.push(data);
-  f.title.value = ''; f.due.value = '';
-  f.title.focus();
   renderTodos();
 }
 
-async function updateTodo(t, patch) {
-  const { error } = await sb.from('todos').update(patch).eq('id', t.id);
-  if (error) { $('todo-error').textContent = 'Ändern fehlgeschlagen: ' + error.message; return; }
-  Object.assign(t, patch);
+async function setDone(t, done, box) {
+  box.disabled = true;
+  try {
+    if (t.source === LOCAL) {
+      const patch = { done, done_at: done ? new Date().toISOString() : null };
+      const { error } = await sb.from('todos').update(patch).eq('id', t.id);
+      if (error) throw new Error(error.message);
+      Object.assign(t.raw, patch);
+    } else {
+      const { task } = await call('google', 'task-update', { account: t.account, list: t.list, id: t.id, done });
+      Object.assign(t.raw, task);
+    }
+    $('todo-error').textContent = '';
+  } catch (e) {
+    $('todo-error').textContent = 'Ändern fehlgeschlagen: ' + e.message;
+  }
   renderTodos();
 }
 
 async function deleteTodo(t) {
-  const { error } = await sb.from('todos').delete().eq('id', t.id);
-  if (error) { $('todo-error').textContent = 'Löschen fehlgeschlagen: ' + error.message; return; }
-  todos = todos.filter((x) => x.id !== t.id);
+  try {
+    if (t.source === LOCAL) {
+      const { error } = await sb.from('todos').delete().eq('id', t.id);
+      if (error) throw new Error(error.message);
+      todos = todos.filter((x) => x.id !== t.id);
+    } else {
+      await call('google', 'task-delete', { account: t.account, list: t.list, id: t.id });
+      gTasks.tasks = gTasks.tasks.filter((x) => x.id !== t.id);
+    }
+    $('todo-error').textContent = '';
+  } catch (e) {
+    $('todo-error').textContent = 'Löschen fehlgeschlagen: ' + e.message;
+  }
   renderTodos();
 }

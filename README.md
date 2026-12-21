@@ -23,3 +23,9 @@ Secrets: `MS_CLIENT_ID`, `MS_CLIENT_SECRET` (App-Registrierung in Azure, „Pers
 Weiterleitungs-URI `https://oudnmnuxlxjotzyrbwmi.supabase.co/functions/v1/outlook/callback`).
 Refresh-Tokens liegen in `public.microsoft_accounts` (nur service_role). Cron-Job `mail-push-check-outlook` alle 2 Minuten.
 Das Client-Secret läuft nach spätestens 24 Monaten ab und muss dann in Azure erneuert werden.
+
+## Google Tasks
+
+Die Funktion `google` liest und ändert Google Tasks (Aktionen `tasks`, `task-create`, `task-update`, `task-delete`).
+Voraussetzungen: In der Google Cloud Console die **Google Tasks API** aktivieren. Jedes Google-Konto muss einmal
+neu verbunden werden, damit es die Berechtigung `auth/tasks` bekommt (Hinweis im Reiter Todos).

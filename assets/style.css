@@ -404,3 +404,16 @@ dialog#mail-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .bars .track { min-width: 0; overflow: hidden; }
 .bars .bar { flex: 1 1 auto; min-width: 0; }
 .bars .col { grid-template-columns: minmax(0, 1fr); }
+
+/* Google Tasks */
+.dot.mini-left { width: 0.45rem; height: 0.45rem; margin-right: 0.35rem; vertical-align: middle; }
+.notice .row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.notice select { font: inherit; padding: 0.3rem 0.5rem; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+#todo-foot { display: grid; gap: 0.6rem; margin-top: 0.9rem; }
+#todo-foot:empty { display: none; }
+
+/* Alle Mails: Einträge ohne Antwortbedarf zurückhaltender */
+.mail .mtags { display: flex; gap: 0.25rem; flex: none; }
+.mail .mtags .tag { font-size: 0.68rem; }
+.mail.quiet .row b, .mail.quiet .subject { color: var(--muted); }
+#tab-mails .subhead .seg { margin-left: auto; }
