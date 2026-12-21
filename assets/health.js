@@ -1,6 +1,6 @@
 // Gesundheit: Daten von Fitbit / Pixel Watch über die Google Health API (Edge Function "google", Aktion "health").
 // Kompakte Karten auf der Übersicht, ausführliche Auswertung (7 oder 30 Tage) im Reiter Gesundheit.
-import { $, el, isoDay } from './util.js?v=20261221f';
+import { $, el, isoDay } from './util.js?v=20261221g';
 
 let sb = null;
 let data = null; // Antwort der Funktion
@@ -348,6 +348,7 @@ function renderDetail() {
         stat(String(ws.length), 'Messungen'),
       ),
       spark(ws.map((w) => ({ date: w.date, value: w.kg })), { label: 'Verlauf Gewicht', unit: ' kg', digits: 1 }),
+      ws.length < 2 && el('small', { class: 'muted' }, 'Der Verlauf erscheint, sobald mindestens zwei Messungen da sind.'),
     ] : el('p', { class: 'muted' }, 'Keine Messungen in den letzten 90 Tagen.'),
   );
 
