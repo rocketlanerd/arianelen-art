@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221i';
+import { $, el, isoDay } from './util.js?v=20261221j';
 
 let sb = null;
 let todos = [];
@@ -378,8 +378,7 @@ function renderMails() {
       el('header', {},
         el('h2', {}, el('span', { class: 'dot' }), el('span', { class: 'addr' }, a.email),
           a.provider === 'outlook' && el('small', { class: 'prov' }, 'Outlook')),
-        el('span', { class: 'count' }, list.length)),
-      unread ? el('small', { class: 'muted' }, plural(unread, 'ungelesen', 'ungelesen')) : null,
+        unread ? el('span', { class: 'count', title: plural(unread, 'ungelesene Mail', 'ungelesene Mails') }, unread) : null),
       a.can_modify === false && el('div', { class: 'notice' },
         el('span', {}, 'Neu verbinden, um Mails hier zu löschen und zu archivieren.'),
         connectButton(a.provider, 'Neu verbinden')),
