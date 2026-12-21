@@ -1,4 +1,4 @@
-// Supabase Edge Function "google": verbindet das Dashboard mit Gmail und Google Kalender.
+// Supabase Edge Function "google": verbindet das Dashboard mit Gmail, Google Kalender und Google Health (Fitbit).
 //
 // Die Google-Zugangsdaten (Refresh-Tokens) liegen nur in der Tabelle public.google_accounts,
 // die ausschliesslich mit dem service_role-Schlüssel lesbar ist. Der Browser bekommt nie ein Token,
@@ -35,6 +35,14 @@ const SCOPES = [
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.events',
 ].join(' ');
+
+// Google Health (Fitbit / Pixel Watch), nur lesend. Wird pro Konto zusätzlich freigegeben.
+const HEALTH_SCOPES = [
+  'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly',
+  'https://www.googleapis.com/auth/googlehealth.sleep.readonly',
+  'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly',
+].join(' ');
+const HEALTH_API = 'https://health.googleapis.com/v4/users/me/dataTypes';
 
 const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 const configured = () => Boolean(CLIENT_ID && CLIENT_SECRET && STATE_SECRET);
@@ -89,6 +97,7 @@ async function currentUser(req: Request): Promise<string> {
 
 type Account = { email: string; refresh_token: string; scope?: string | null };
 const canModify = (a: Account) => (a.scope ?? '').includes('gmail.modify');
+const hasHealth = (a: Account) => (a.scope ?? '').includes('googlehealth.');
 
 async function accounts(userId: string): Promise<Account[]> {
   const { data, error } = await db.from('google_accounts')
@@ -328,18 +337,101 @@ async function isCron(req: Request) {
   return diff === 0;
 }
 
+// ---------- Google Health ----------
+
+const civil = (iso: string) => {
+  const [year, month, day] = iso.split('-').map(Number);
+  return { date: { year, month, day } };
+};
+const fromCivil = (c: any) => c?.date
+  ? `${c.date.year}-${String(c.date.month).padStart(2, '0')}-${String(c.date.day).padStart(2, '0')}` : null;
+const addDays = (iso: string, n: number) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
+async function dailyRollUp(acc: Account, type: string, from: string, to: string) {
+  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints:dailyRollUp`, {
+    method: 'POST',
+    body: JSON.stringify({ range: { start: civil(from), end: civil(to) }, windowSizeDays: 1 }),
+  });
+  return j?.rollupDataPoints ?? [];
+}
+
+async function listPoints(acc: Account, type: string, filter: string, pageSize = 25) {
+  const qs = new URLSearchParams({ filter, pageSize: String(pageSize) });
+  const j = await gapi(acc, `${HEALTH_API}/${type}/dataPoints?${qs}`);
+  return j?.dataPoints ?? [];
+}
+
+// Letzte 7 Tage: Schritte, aktive Zonenminuten, Distanz, Schlaf, Ruhepuls; dazu das letzte Gewicht (30 Tage).
+async function healthFor(acc: Account, today: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) today = new Date().toISOString().slice(0, 10);
+  const from = addDays(today, -6);
+  const to = addDays(today, 1);
+  const tasks = {
+    steps: dailyRollUp(acc, 'steps', from, to),
+    azm: dailyRollUp(acc, 'active-zone-minutes', from, to),
+    distance: dailyRollUp(acc, 'distance', from, to),
+    sleep: listPoints(acc, 'sleep', `sleep.interval.civil_end_time >= "${from}" AND sleep.interval.civil_end_time < "${to}"`),
+    rhr: listPoints(acc, 'daily-resting-heart-rate', `daily_resting_heart_rate.date >= "${from}" AND daily_resting_heart_rate.date < "${to}"`),
+    weight: listPoints(acc, 'weight', `weight.sample_time.civil_time >= "${addDays(today, -30)}" AND weight.sample_time.civil_time < "${to}"`, 50),
+  };
+  const keys = Object.keys(tasks) as (keyof typeof tasks)[];
+  const settled = await Promise.allSettled(Object.values(tasks));
+  const r: Record<string, any[]> = {};
+  const errors: string[] = [];
+  settled.forEach((x, i) => {
+    r[keys[i]] = x.status === 'fulfilled' ? x.value : [];
+    if (x.status === 'rejected') errors.push(String(x.reason?.message ?? x.reason));
+  });
+
+  const days = new Map<string, { date: string; steps: number | null; azm: number | null; distance_m: number | null }>();
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(from, i);
+    days.set(d, { date: d, steps: null, azm: null, distance_m: null });
+  }
+  for (const p of r.steps) { const d = days.get(fromCivil(p.civilStartTime) ?? ''); if (d) d.steps = Number(p.steps?.countSum ?? 0); }
+  for (const p of r.azm) {
+    const d = days.get(fromCivil(p.civilStartTime) ?? '');
+    const z = p.activeZoneMinutes ?? {};
+    if (d) d.azm = Number(z.sumInFatBurnHeartZone ?? 0) + Number(z.sumInCardioHeartZone ?? 0) + Number(z.sumInPeakHeartZone ?? 0);
+  }
+  for (const p of r.distance) { const d = days.get(fromCivil(p.civilStartTime) ?? ''); if (d) d.distance_m = Math.round(Number(p.distance?.millimetersSum ?? 0) / 1000); }
+
+  const sleep = r.sleep.map((p: any) => p.sleep).filter(Boolean).map((s: any) => {
+    const stage = (t: string) => Number((s.summary?.stagesSummary ?? []).find((x: any) => x.type === t)?.minutes ?? 0) || null;
+    return {
+      date: fromCivil(s.interval?.civilEndTime),
+      start: s.interval?.startTime ?? null,
+      end: s.interval?.endTime ?? null,
+      asleep_min: Number(s.summary?.minutesAsleep ?? 0),
+      awake_min: Number(s.summary?.minutesAwake ?? 0),
+      deep_min: stage('DEEP'), rem_min: stage('REM'), light_min: stage('LIGHT'),
+    };
+  }).sort((a: any, b: any) => String(b.end).localeCompare(String(a.end)));
+
+  const resting_hr = r.rhr.map((p: any) => p.dailyRestingHeartRate).filter(Boolean)
+    .map((x: any) => ({ date: x.date ? fromCivil({ date: x.date }) : null, bpm: Number(x.beatsPerMinute) }))
+    .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+
+  const w = r.weight.map((p: any) => p.weight).filter(Boolean)
+    .sort((a: any, b: any) => String(b.sampleTime?.physicalTime).localeCompare(String(a.sampleTime?.physicalTime)))[0];
+  const weight = w ? { kg: Math.round(w.weightGrams / 100) / 10, date: fromCivil(w.sampleTime?.civilTime) } : null;
+
+  return { days: [...days.values()], sleep, resting_hr, weight, errors };
+}
+
 // ---------- Aktionen ----------
 
 async function handle(userId: string, body: any) {
   switch (body.action) {
     case 'status': {
       if (!configured()) return { configured: false, accounts: [] };
-      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email, can_modify: canModify(a) })) };
+      return { configured: true, accounts: (await accounts(userId)).map((a) => ({ email: a.email, can_modify: canModify(a), health: hasHealth(a) })) };
     }
     case 'auth-url': {
       if (!configured()) throw new HttpError(503, 'Google ist noch nicht eingerichtet.');
       const qs = new URLSearchParams({
-        client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'code', scope: SCOPES,
+        client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'code',
+        scope: body.health ? `${SCOPES} ${HEALTH_SCOPES}` : SCOPES,
         access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'true',
         state: await makeState(userId),
       });
@@ -426,6 +518,11 @@ async function handle(userId: string, body: any) {
         .catch(() => {});
       await db.from('google_accounts').delete().eq('user_id', userId).eq('email', acc.email);
       return { ok: true };
+    }
+    case 'health': {
+      const acc = (await accounts(userId)).find(hasHealth);
+      if (!acc) return { connected: false };
+      return { connected: true, account: acc.email, ...(await healthFor(acc, String(body.today ?? ''))) };
     }
     default:
       throw new HttpError(400, 'Unbekannte Aktion.');

@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#131316">
   <link rel="apple-touch-icon" href="../assets/icon-192.png">
-  <link rel="stylesheet" href="../assets/style.css?v=20261219h">
+  <link rel="stylesheet" href="../assets/style.css?v=20261221a">
   <script src="../assets/vendor/supabase-js-2.120.1.min.js" defer></script>
-  <script type="module" src="../assets/dashboard.js?v=20261219h"></script>
+  <script type="module" src="../assets/dashboard.js?v=20261221a"></script>
 </head>
 <body>
   <section class="login" id="login-view" hidden>
@@ -43,6 +43,7 @@
       <button type="button" role="tab" data-tab="mails" aria-selected="false">Mails <span class="count" id="tab-count-mails"></span></button>
       <button type="button" role="tab" data-tab="events" aria-selected="false">Termine</button>
       <button type="button" role="tab" data-tab="todos" aria-selected="false">Todos <span class="count" id="tab-count-todos"></span></button>
+      <button type="button" role="tab" data-tab="health" aria-selected="false">Gesundheit</button>
       <button type="button" role="tab" data-tab="insta" aria-selected="false">Instagram</button>
     </nav>
 
@@ -62,6 +63,11 @@
           <span class="tile-label">Offene Todos</span>
           <b id="tile-todo-n">–</b>
           <span class="tile-sub" id="tile-todo-sub"></span>
+        </button>
+        <button type="button" class="tile tile-health" data-goto="health">
+          <span class="tile-label">Gesundheit</span>
+          <b id="tile-health-n">–</b>
+          <span class="tile-sub" id="tile-health-sub"></span>
         </button>
         <button type="button" class="tile tile-insta" data-goto="insta">
           <span class="tile-label">Instagram</span>
@@ -86,6 +92,12 @@
         <button class="btn ghost small" id="mail-refresh" type="button" hidden>Neu laden</button></header>
       <div id="mail-list" class="accounts-grid"></div>
       <div id="mail-foot"></div>
+    </section>
+
+    <section id="tab-health" hidden>
+      <header class="subhead"><h2>Gesundheit</h2>
+        <button class="btn ghost small" id="health-refresh" type="button" hidden>Neu laden</button></header>
+      <div id="health-box"></div>
     </section>
 
     <dialog id="mail-dialog" aria-labelledby="mail-dialog-title">
