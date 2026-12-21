@@ -361,3 +361,4 @@ dialog#mail-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .st-deep { --acc: #4c3bcf; } .st-light { --acc: #9775fa; } .st-rem { --acc: #22b8cf; } .st-awake { --acc: #fab005; }
 .stages span { background: var(--acc); }
 .tile-family { --c: var(--c-family); color: var(--fg); text-decoration: none; }
+.event .when-day { display: block; font-size: 0.75rem; font-weight: 600; color: var(--fg); }
