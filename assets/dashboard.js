@@ -1,7 +1,7 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261221b';
-import { $, el } from './util.js?v=20261221b';
-import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261221b';
-import { initHealth, loadHealth, clearHealth } from './health.js?v=20261221b';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261221c';
+import { $, el } from './util.js?v=20261221c';
+import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261221c';
+import { initHealth, loadHealth, clearHealth } from './health.js?v=20261221c';
 // supabase-js 2.120.1 (UMD-Build, lokal in assets/vendor/), stellt window.supabase bereit.
 const { createClient } = window.supabase;
 
@@ -173,6 +173,13 @@ $('logout').addEventListener('click', async () => {
   clearHealth();
   showLogin();
 });
+
+// Family Link hat keine Schnittstelle: Die Kachel öffnet am Android-Handy die App, sonst die Webseite
+if (/Android/i.test(navigator.userAgent)) {
+  $('tile-family').href = 'intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;'
+    + 'package=com.google.android.apps.kids.familylink;S.browser_fallback_url=' + encodeURIComponent('https://familylink.google.com/') + ';end';
+  $('tile-family').removeAttribute('target');
+}
 
 initPlanner(supabase);
 initHealth(supabase);
