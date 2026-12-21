@@ -1,6 +1,7 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261219h';
-import { $, el } from './util.js?v=20261219h';
-import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261219h';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=20261221a';
+import { $, el } from './util.js?v=20261221a';
+import { initPlanner, loadPlanner, clearPlanner, setInstaStats } from './planner.js?v=20261221a';
+import { initHealth, loadHealth, clearHealth } from './health.js?v=20261221a';
 // supabase-js 2.120.1 (UMD-Build, lokal in assets/vendor/), stellt window.supabase bereit.
 const { createClient } = window.supabase;
 
@@ -31,7 +32,7 @@ function showLogin(message = '') {
   $('login-msg').textContent = message;
 }
 
-const TABS = ['overview', 'mails', 'events', 'todos', 'insta'];
+const TABS = ['overview', 'mails', 'events', 'todos', 'health', 'insta'];
 
 function showTab(name) {
   if (!TABS.includes(name)) name = 'overview';
@@ -56,8 +57,12 @@ async function showDashboard() {
   loginView.hidden = true;
   dashView.hidden = false;
   $('today').textContent = new Date().toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long' });
-  showTab(location.hash.slice(1));
+  // Nach dem Verbinden bei Google zurück in den Reiter, von dem man kam
+  const back = sessionStorage.getItem('return-tab');
+  sessionStorage.removeItem('return-tab');
+  showTab(back || location.hash.slice(1));
   loadPlanner();
+  loadHealth();
   loadPosts();
 }
 
@@ -165,10 +170,12 @@ $('logout').addEventListener('click', async () => {
   await supabase.auth.signOut();
   posts = [];
   clearPlanner();
+  clearHealth();
   showLogin();
 });
 
 initPlanner(supabase);
+initHealth(supabase);
 
 const { data: { session } } = await supabase.auth.getSession();
 if (session) showDashboard();
