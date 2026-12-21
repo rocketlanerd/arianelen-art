@@ -1,5 +1,5 @@
 // Persönliches Dashboard: Kacheln, Mails (Gmail + Outlook, nach Konto), Termine (Google/Outlook-Kalender + eigene) und Todos.
-import { $, el, isoDay } from './util.js?v=20261221c';
+import { $, el, isoDay } from './util.js?v=20261221d';
 
 let sb = null;
 let todos = [];
@@ -19,6 +19,7 @@ const DAY_MS = 86400000;
 const RANGE_DAYS = 30;
 const REFRESH_MS = 60_000; // jede Minute nach neuen Mails schauen
 let knownMailIds = null; // für Benachrichtigungen bei neuen Mails
+const OVERVIEW_TODOS = 10; // so viele Todos auf der Übersicht
 const ACCOUNT_COLORS = 6; // acc-0 … acc-5 in style.css
 
 // replaceChildren würde null als Text "null" einfügen
@@ -221,10 +222,14 @@ function renderOverview() {
   fill($('today-events'), today.length
     ? el('ul', { class: 'list' }, today.map(eventItem))
     : el('p', { class: 'muted' }, 'Heute stehen keine Termine an.'));
-  const due = open.filter((t) => t.due_date && t.due_date <= todayKey);
-  fill($('today-todos'), due.length
-    ? el('ul', { class: 'list' }, due.map((t) => todoItem(t, true)))
-    : el('p', { class: 'muted' }, 'Nichts fällig. 🎉'));
+  // Alle offenen Todos: Fällige zuerst (nach Datum), dann die ohne Datum
+  const sorted = [...open].sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999'));
+  const shown = sorted.slice(0, OVERVIEW_TODOS);
+  const more = sorted.length - shown.length;
+  fill($('today-todos'), shown.length
+    ? [el('ul', { class: 'list' }, shown.map((t) => todoItem(t, true))),
+      more > 0 && el('button', { type: 'button', class: 'linkish', 'data-goto': 'todos' }, `+ ${more} weitere`)]
+    : el('p', { class: 'muted' }, 'Alles erledigt. 🎉'));
 }
 
 export function setInstaStats(posts) {
